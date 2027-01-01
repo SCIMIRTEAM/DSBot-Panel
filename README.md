@@ -2,7 +2,7 @@
 
 # DSBot-Panel
 
-**在自己的服务器上，用一个网页管理多个 QQ 机器人，装上插件就能让机器人自动聊天、回复和管理群消息。**
+**在自己的服务器上，用一个网页管理多个 QQ 机器人账号。**
 
 <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-10b981?style=for-the-badge" alt="License: MIT"></a> <a href="package.json"><img src="https://img.shields.io/badge/Node.js-%E2%89%A5%2022.4-339933?style=for-the-badge&logo=nodedotjs&logoColor=white" alt="Node.js >= 22.4"></a> <img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.12+"> <img src="https://img.shields.io/badge/OneBot-11-0ea5e9?style=for-the-badge" alt="OneBot 11">
 
@@ -14,15 +14,13 @@
 
 ## 这是什么？
 
-**DSBot-Panel 是一个免费开源的 QQ 机器人管理后台。** 把它装在 Linux 服务器上，打开浏览器就能扫码登录 QQ、查看消息、开关各种功能，电脑和手机都可以用。
+**DSBot-Panel 是一个免费开源的 QQ 机器人管理后台。** 把它装在 Linux 服务器上，打开浏览器就能扫码登录 QQ、查看消息、管理账号，电脑和手机都可以用。
 
-适合想做自动客服的小团队、需要管理 QQ 群的群主，以及想自己写 QQ 机器人的开发者。
+适合需要同时管理多个 QQ 机器人账号的团队和开发者。
 
 - **一个网页管多个 QQ**：扫码登录、启动和停止账号、查看日志，还能在网页上直接收发消息。
-- **AI 自动聊天**：可以接任何兼容 OpenAI 格式的 AI 模型，让机器人根据你提供的资料回答问题，还能看懂图片。
-- **想要什么功能就装插件**：比如关键词回复、新人进群欢迎、群消息统计，每个 QQ 账号可以单独选择启用哪些插件。
-- **支持自己写插件**：用 JavaScript 或 Python 都能写，插件之间相互隔离运行。
-- **自己掌控数据**：面板和消息记录都保存在你自己的服务器上；使用 AI 功能时，相关消息会发送给你配置的 AI 服务。
+- **插件扩展**：支持 JavaScript 和 Python 插件，可以按 QQ 账号单独启用，插件之间相互隔离运行。
+- **自己掌控数据**：面板和消息记录都保存在你自己的服务器上。
 
 ## 快速开始
 
@@ -54,7 +52,7 @@
 
 4. **登录 QQ：** 在「账号总览」添加 QQ 号，启动账号后用手机 QQ 扫码。
 
-5. **启用插件：** 打开「插件市场」或「插件管理」，安装并启用插件，再选择要给哪个 QQ 账号使用。使用 AI 对话时，还需要在插件页面填写 AI 接口地址、模型名和密钥。
+5. **按需安装插件：** 在「插件管理」中上传 ZIP 插件包或填写 GitHub 仓库地址，安装后选择要使用该插件的 QQ 账号。
 
 <sup>面板默认监听所有网络地址，所以上面的命令指定了 `127.0.0.1`。不要把未加密的 HTTP 面板直接开放到公网；需要外部访问时请使用 HTTPS 反向代理，见[配置文档](docs/CONFIGURATION.md)。</sup>
 
@@ -82,36 +80,7 @@ curl -fsS http://127.0.0.1:8080/api/health
 
 ## 插件
 
-### 内置插件
-
-| 插件 | 语言 | 作用 |
-| --- | --- | --- |
-| [AI 对话](bundled-plugins/ai-chat/README.md) | Python | 用 AI 自动回复私聊和群聊，支持知识库、记忆和识图 |
-| [关键词自动回复](bundled-plugins/keyword-reply/README.md) | JavaScript | 消息命中关键词时自动回复 |
-| [入群欢迎](bundled-plugins/group-welcome/README.md) | Python | 新成员加入群聊时自动发送欢迎语 |
-| [群消息统计](bundled-plugins/group-stats/README.md) | Python | 统计群消息数量和活跃成员 |
-
-### 扩展插件
-
-| 插件 | 说明 |
-| --- | --- |
-| [Future Bot](https://github.com/SCIMIRTEAM/future-bot) | 功能更丰富的 QQ 聊天插件，支持长期记忆、知识库、识图、画图、语音和定时提醒。可通过 GitHub 地址安装。 |
-
-### 自己开发插件
-
-插件可以处理 QQ 消息，也可以给面板添加新页面。每个插件可以**按 QQ 账号**单独启用。插件支持文字、图片、语音、@、引用回复和表情等消息段，Python SDK 同时支持同步和异步回调。
-
-- [插件系统说明：清单、权限、事件与接口](docs/PLUGINS-DESIGN.md)
-- [JavaScript SDK](sdk/js/README.md)
-- [Python SDK](sdk/python/README.md)
-
-### 插件是怎样安装的
-
-<p align="center">
-  <img src="docs/images/plugin-install.svg" alt="插件安装流程：从 ZIP、GitHub 或插件市场获取插件，校验清单和权限，安装后按 QQ 账号启用">
-</p>
-
-<p align="center"><sub><a href="docs/diagrams/plugin-install.mmd">查看此图的 Mermaid 源码</a></sub></p>
+面板默认不安装任何插件，插件需要单独安装；开发方法见[插件开发文档](docs/PLUGINS-DESIGN.md)。
 
 ## 运行原理
 
@@ -133,18 +102,6 @@ QQ 通过 Napuketto 接入，面板负责把消息转给各个独立运行的插
 
 <p align="center"><sub><a href="docs/diagrams/message-flow.mmd">查看此图的 Mermaid 源码</a></sub></p>
 
-### AI 对话是怎样生成回复的
-
-AI 对话插件会先把用户连续发送的几条消息合在一起，再由 AI 决定要不要回复，并参考知识库和之前的聊天内容生成回答。私聊和群聊可以分别设置，群聊默认关闭。
-
-<p align="center">
-  <img src="docs/images/ai-chat.svg" alt="AI 对话流程：合并消息、检索知识库、判断是否回复、生成回复、分段发送">
-</p>
-
-<p align="center"><sub><a href="docs/diagrams/ai-chat.mmd">查看此图的 Mermaid 源码</a></sub></p>
-
-识别 QQ 发来的图片时，原版 Napuketto 1.0.1 需要加上可选的 [图片补丁](napuketto/README.md)。更多设置见 [AI 对话说明](bundled-plugins/ai-chat/README.md)、[示例提示词](examples/prompt-example.md) 和 [示例知识库](examples/kb/)。
-
 ## 文档
 
 | 文档 | 内容 |
@@ -152,8 +109,8 @@ AI 对话插件会先把用户连续发送的几条消息合在一起，再由 A
 | [配置、运维与安全](docs/CONFIGURATION.md) | 环境变量、HTTPS、使用步骤和安全注意事项 |
 | [环境变量示例](.env.example) | 面板环境变量模板 |
 | [插件系统与接口](docs/PLUGINS-DESIGN.md) | 插件清单、权限、事件和 RPC 接口 |
+| [插件安装与市场](docs/PLUGIN-INSTALL.md) | ZIP、GitHub 地址安装和市场源配置 |
 | [Napuketto 相关组件](napuketto/README.md) | 开源 stub 和图片补丁 |
-| [AI 配置示例](examples/ai-chat-config.example.json) | AI 对话插件的配置字段示例 |
 
 ## 开发与测试
 
@@ -164,7 +121,6 @@ find public server tests -name '*.js' -exec node --check {} \;
 python3 -m py_compile helper/dsbot-panel-helper
 bash -n install.sh
 node --test tests/*.test.js
-python3 -m unittest discover -s tests -p 'test_*.py' -v
 python3 tests/helper_checks.py
 ```
 
@@ -177,12 +133,10 @@ python3 tests/helper_checks.py
 server/            面板后端（Node.js）
 public/            面板网页
 sdk/               插件 SDK（JavaScript / Python）
-bundled-plugins/   内置插件
 helper/            特权辅助脚本（由 sudo 调用）
 systemd/           systemd 服务配置
 sudoers/           面板用户的 sudo 规则
 tests/             测试
-examples/          示例提示词、知识库和配置
 napuketto/         开源 stub 与图片补丁
 docs/              文档与流程图
 ```
@@ -203,7 +157,7 @@ docs/              文档与流程图
 
 ## English
 
-**DSBot-Panel** is a free, open-source, self-hosted web panel for managing multiple QQ bots on a Linux server. It connects to QQ through Napuketto (OneBot 11) and supports JavaScript and Python plugins, which can be installed from a ZIP file, a GitHub repository or a plugin market and enabled per QQ account. The bundled AI chat plugin works with any OpenAI-compatible API.
+**DSBot-Panel** is a free, open-source, self-hosted web panel for managing multiple QQ bots on a Linux server. It connects to QQ through Napuketto (OneBot 11) and supports JavaScript and Python plugins, which can be installed from a ZIP file, a GitHub repository or a plugin market and enabled per QQ account. No plugins are installed by default; each plugin is installed separately.
 
 Quick start on Ubuntu 24.04 with Node.js 24 and Napuketto already installed:
 

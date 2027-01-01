@@ -46,7 +46,9 @@ while IFS= read -r -d '' file; do
   if [[ ! $file -ef $app/$file ]]; then
     install -Dm0644 "$file" "$app/$file"
   fi
-done < <(find sdk/js sdk/python bundled-plugins -type f ! -path '*/__pycache__/*' -print0)
+done < <(find sdk/js sdk/python -type f ! -path '*/__pycache__/*' -print0)
+# Remove plugin sources shipped by older versions; keep admin-installed plugins.
+rm -rf -- "$app/bundled-plugins"
 for file in package.json server/*.js public/index.html public/{assets,js,js/pages}/*.js public/css/*.css; do
   if [[ ! $file -ef $app/$file ]]; then
     install -Dm0644 "$file" "$app/$file"

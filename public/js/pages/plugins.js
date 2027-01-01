@@ -256,8 +256,11 @@ export default async function plugins(view, params, live, { page, installed, ref
       [m.name, m.author, m.description, ...labels(m)].join(' ').toLowerCase().includes(q)
     ) : items
     $('#cards').innerHTML = list.map(x => card(x, market)).join('') ||
-      (market ? '<article>没有匹配的插件</article>' :
-        `<article class="stack"><h2>暂无已安装插件</h2><div class="flex">${btn('插件市场', 'market') + btn('安装插件', 'zip', 'plus', 'primary')}</div></article>`)
+      (market ? (catalog.length ? '<article>没有匹配的插件</article>' :
+          '<article class="stack"><h2>' + (data.isBuiltin ? '尚未配置插件市场源' : '市场中暂无插件') +
+          '</h2><p class="muted">可以在<a href="#/settings">设置</a>中填写市场索引地址，也可以直接安装插件。</p><div class="flex">' +
+          btn('安装插件', 'zip', 'plus', 'primary') + '</div></article>') :
+        `<article class="stack"><h2>暂无已安装插件</h2><p class="muted">可以上传 ZIP 插件包，或通过 GitHub 仓库地址安装插件。</p><div class="flex">${btn('插件市场', 'market') + btn('安装插件', 'zip', 'plus', 'primary')}</div></article>`)
     if (!market) $('#sub').textContent =
       `已安装 ${items.length} 个 · ${items.filter(x => x.enabled && x.status === 'running').length} 个运行中`
   }
@@ -265,7 +268,6 @@ export default async function plugins(view, params, live, { page, installed, ref
     stopLogs = settings(view, data)
   } else if (market) {
     view('浏览市场中的 ' + catalog.length + ' 个插件', '<a href="#/plugins">插件管理</a>', `
-      ${data.isBuiltin ? '<article>当前使用内置示例市场，可前往<a href="#/settings">设置</a>配置自定义市场源。</article>' : ''}
       <div class="flex"><input id="query" type="search" placeholder="搜索插件、作者或语言">
       <div class="flex" id="category">${['全部','机器人','面板扩展','JS','Python'].map(t =>
         btn(t, 'filter', '', t === category ? 'soft' : '')).join('')}</div></div><div id="cards"></div>`)
@@ -434,7 +436,7 @@ export default async function plugins(view, params, live, { page, installed, ref
         return inspect(inspectPlugin({ source: 'github', url }), url)
       }
       case 'inspect':
-        return inspect(inspectPlugin({ source: 'market', id: target }), '插件市场 · ' + (data.isBuiltin ? '内置示例市场' : data.marketUrl))
+        return inspect(inspectPlugin({ source: 'market', id: target }), '插件市场 · ' + (data.isBuiltin ? '未配置市场源' : data.marketUrl))
       case 'close':
         return close()
     }

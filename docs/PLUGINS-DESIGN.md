@@ -9,12 +9,25 @@
 - `helper/dsbot-panel-helper` 在安装插件时根据 `manifest.json` 生成 `/etc/systemd/system/dsbot-plugin@<id>.service.d/override.conf`：
   - 声明 `network` 权限时开放 `AF_UNIX AF_INET AF_INET6`（支持 HTTP/HTTPS 与 SOCKS5 代理出站）。
   - 声明 `limits` 时覆写 `MemoryMax`（64–2048 MB）、`CPUQuota`（10–400%）、`TasksMax`（16–512）。
-  - Python 运行时自动将 `/opt/dsbot-panel/sdk/python`、`/opt/dsbot-panel/plugin-libs`、`/opt/dsbot-panel/ai-chat-libs` 注入 `PYTHONPATH`。
+  - Python 运行时自动将 `/opt/dsbot-panel/sdk/python` 和 `/opt/dsbot-panel/plugin-libs` 注入 `PYTHONPATH`。为兼容旧部署，仍会加入 `/opt/dsbot-panel/ai-chat-libs`；新的依赖请安装到 `/opt/dsbot-panel/plugin-libs`。
 
 ## 2. Manifest (`manifest.json`)
 必填字段：`id`（`^[a-z0-9][a-z0-9-]{1,39}$`）、`name`、`version`（semver）、`author`、`runtime`（`python` | `js` | `javascript`）、`entry`、`types`（`bot` / `panel`）、`configSchema`。
 
-可选字段：`description`、`events`、`permissions`、`pages`、`minPanelVersion`、`limits`。
+安装方式见[插件安装与市场](PLUGIN-INSTALL.md)。
+
+可选字段：`description`、`events`、`permissions`、`pages`、`minPanelVersion`、`limits`、`syncPanelConfig`。
+
+`syncPanelConfig` 可将插件页面的保存结果同步到面板的插件配置。插件页面调用指定的 `action` 后，面板从返回结果中读取 `fields` 指定的路径，校验后更新对应的配置项。例如：
+
+```json
+"syncPanelConfig": {
+  "action": "save_config",
+  "fields": { "showDetails": "display.showDetails" }
+}
+```
+
+其中 `showDetails` 必须是 `configSchema.properties` 中声明的配置项。
 
 ### 权限（`permissions`）
 | 权限 | 说明 | 敏感 |

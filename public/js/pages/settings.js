@@ -12,7 +12,7 @@ export default async function settings(view, p, live) {
  <article><form class="stack" autocomplete="off"><h2>修改管理员密码</h2>${['当前密码', '新密码', '确认新密码'].map((t) => `<label>${t}<input required type="password" placeholder="请输入${t}"></label>`).join('')}<small>新密码至少 8 位，修改后需重新登录。</small><button>修改密码</button></form></article></div>
  <article class="stack"><h2>插件市场源</h2>
    <form id="source" class="stack">
-     <label>市场索引 JSON 地址<input placeholder="留空使用内置示例市场，或填写 https://...json"></label>
+     <label>市场索引 JSON 地址<input placeholder="留空则不使用市场源，或填写 https://...json"></label>
      <div class="flex"><button type="button" id="test-market">测试连接</button><button class="primary">保存</button></div>
      <small role="status"></small>
    </form>
@@ -23,7 +23,7 @@ export default async function settings(view, p, live) {
   $('#version').textContent = info.version ? 'v' + info.version : '未提供'
   const input = $('#source input')
   const feedback = $('#source small')
-  input.value = marketUrl || ''
+  input.value = marketUrl && marketUrl !== 'builtin' && !marketUrl.startsWith('builtin:') ? marketUrl : ''
   input.oninput = () => { feedback.textContent = '' }
   $('#test-market').onclick = async () => {
     const url = input.value.trim()

@@ -277,11 +277,23 @@ export async function uninstallPlugin(id) {
 export async function queryPluginPage(id, action, params) {
   requirePermission(enabled(id), 'panel.page')
   const result = await ipc.request(id, 'page.query', { action, params })
-  // Mirror only the two public switches after the plugin has validated and saved them.
-  if (id === 'ai-chat' && action === 'save_config') {
-    const flags = { privateEnabled: result.private.enabled, groupEnabled: result.group.enabled }
-    const current = getPlugin(id).config
-    if (Object.keys(flags).some(key => flags[key] !== current[key])) updatePluginConfig(id, flags)
+  // Mirror declared plugin-page settings into the panel's plugin configuration.
+  const current = getPlugin(id)
+  const sync = current.manifest.syncPanelConfig
+  if (sync && action === sync.action) {
+    const changes = []
+    for (const [key, source] of Object.entries(sync.fields)) {
+      let value = result
+      for (const part of source.split('.')) {
+        value = value !== null && typeof value === 'object' && Object.hasOwn(value, part) ? value[part] : undefined
+      }
+      if (value !== undefined && current.config[key] !== value) changes.push([key, value])
+    }
+    if (changes.length) {
+      const config = validateConfig(current.manifest.configSchema,
+        Object.fromEntries([...Object.entries(current.config), ...changes]))
+      updatePluginConfig(id, config)
+    }
   }
   return result
 }

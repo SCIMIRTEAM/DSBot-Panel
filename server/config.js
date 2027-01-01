@@ -16,5 +16,4 @@ export const qqPattern = /^[1-9]\d{4,10}$/
 export const pluginsDir = e.DSBOT_PLUGINS_DIR || '/opt/dsbot-panel/plugins'
 export const pluginRunDir = e.DSBOT_PLUGIN_RUN_DIR || '/run/dsbot-panel/plugins'
 export const sdkDir = e.DSBOT_SDK_DIR || fileURLToPath(new URL('../sdk/', import.meta.url))
-export const bundledPluginsDir = e.DSBOT_BUNDLED_PLUGINS_DIR || fileURLToPath(new URL('../bundled-plugins/', import.meta.url))
 export const pluginIdPattern = /^[a-z0-9][a-z0-9-]{1,39}$/

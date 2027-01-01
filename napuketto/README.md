@@ -18,7 +18,7 @@ sudo install -m 0755 libnapuketto_stub.so /opt/napuketto/stub/libnapuketto_stub.
 
 `patches/napuketto-adapter-1.0.1-inbound-images.patch` 针对 `@napuketto/adapter` 1.0.1 的 `dist/onebot11-60ff15a7.mjs`。
 
-原版适配器在收到图片消息时不会主动下载图片，插件只能看到没有地址的图片。补丁在转发消息事件之前，对没有本地文件的图片调用 QQ 的下载接口，等待下载完成后把图片复制到共享目录 `/var/lib/dsbot-shared/qq-images`，并把该路径写入图片元素，供 ai-chat 插件读取。共享目录中的图片 6 小时后清理，单张上限 20 MB。
+原版适配器在收到图片消息时不会主动下载图片，插件只能看到没有地址的图片。补丁在转发消息事件之前，对没有本地文件的图片调用 QQ 的下载接口，等待下载完成后把图片复制到共享目录 `/var/lib/dsbot-shared/qq-images`，并把该路径写入图片元素，供插件读取。共享目录中的图片 6 小时后清理，单张上限 20 MB。
 
 应用方法（在 Napuketto 安装目录，例如 `/opt/napuketto`）：
 

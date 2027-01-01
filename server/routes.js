@@ -10,7 +10,7 @@ import { pluginText } from './plugin-pages.js'
 import { validateConfig } from './plugin-manifest.js'
 import { listPlugins, pluginStatus, getPlugin, setPluginEnabled, setPluginAccounts, updatePluginConfig,
   restartPlugin, uninstallPlugin, queryPluginPage } from './plugin-manager.js'
-import { validateMarketUrl, testMarketUrl, market, bundledIndex, inspectZipBuffer,
+import { validateMarketUrl, testMarketUrl, market, emptyIndex, inspectZipBuffer,
   inspectGitHub, inspectMarket, commitInstall, permissionsFor } from './plugin-installer.js'
 import { streamPlugin, tailPluginLogs, stream } from './logs.js'
 
@@ -66,7 +66,7 @@ export async function routes(req, res, url, b) {
   }
   if (key === 'POST /settings/test-market') return testMarketUrl(b.marketUrl)
   if (key === 'GET /plugins/market') return market()
-  if (key === 'GET /plugins/market-index.json') return bundledIndex()
+  if (key === 'GET /plugins/market-index.json') return emptyIndex()
   if (key === 'POST /plugins/inspect-upload')
     return inspectZipBuffer(b, req.headers['x-filename'] || url.searchParams.get('filename') || 'plugin.zip')
   if (key === 'POST /plugins/inspect') {

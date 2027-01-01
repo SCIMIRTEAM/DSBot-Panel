@@ -130,7 +130,7 @@ function cleanLimits(raw) {
 const semver = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
 export function validateManifest(raw, panelVersion = version) {
   check(plain(raw), '清单')
-  const { id, name, author, description = '', entry, pages = [], configSchema, minPanelVersion } = raw
+  const { id, name, author, description = '', entry, pages = [], configSchema, minPanelVersion, syncPanelConfig } = raw
   string(id, 'id', 40, pluginIdPattern)
   string(name, 'name', 60)
   string(author, 'author', 60)
@@ -161,7 +161,24 @@ export function validateManifest(raw, panelVersion = version) {
   }
   const limits = cleanLimits(raw.limits)
   defaultConfig(configSchema)
+  let sync
+  if (syncPanelConfig !== undefined) {
+    check(plain(syncPanelConfig), 'syncPanelConfig')
+    string(syncPanelConfig.action, 'syncPanelConfig.action', 100)
+    check(plain(syncPanelConfig.fields) && Object.keys(syncPanelConfig.fields).length <= 50, 'syncPanelConfig.fields')
+    const fields = []
+    for (const [key, source] of Object.entries(syncPanelConfig.fields)) {
+      check(Object.hasOwn(configSchema.properties, key), 'syncPanelConfig.fields.' + key)
+      string(source, 'syncPanelConfig.fields.' + key, 120)
+      const parts = source.split('.')
+      check(parts.every(x => /^[A-Za-z0-9_-]+$/.test(x) && !['__proto__','constructor','prototype'].includes(x)),
+        'syncPanelConfig.fields.' + key)
+      fields.push([key, source])
+    }
+    sync = { action: syncPanelConfig.action, fields: Object.fromEntries(fields) }
+  }
   return structuredClone({ id, name, version: raw.version, author, description, runtime,
     entry, types, events, permissions, pages: normalized, configSchema, minPanelVersion,
-    ...(limits !== undefined && { limits }) })
+    ...(limits !== undefined && { limits }),
+    ...(sync !== undefined && { syncPanelConfig: sync }) })
 }

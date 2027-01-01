@@ -36,6 +36,15 @@ after(() => {
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
+const fixtureManifest = {
+  id: 'group-stats', name: '示例插件', version: '1.0.0', author: 'Test',
+  runtime: 'python', entry: 'main.py', types: ['bot', 'panel'],
+  events: ['message.group'], permissions: ['panel.page'],
+  pages: [{ id: 'stats', title: '统计', entry: 'pages/stats.html' }],
+  configSchema: { type: 'object', properties: {
+    retentionDays: { type: 'integer', minimum: 1, maximum: 30, default: 7 }
+  } }
+}
 function zip(entries) {
   const local = [], central = []
   let offset = 0
@@ -147,22 +156,25 @@ test('authenticated market, upload, install, logs, sandboxed pages, update and u
   auth.cookie = login.headers.get('set-cookie').split(';')[0]
   auth['x-csrf-token'] = (await login.json()).csrfToken
   assert.equal((await api('settings')).marketUrl, '')
-  await api('settings', 'PUT', { marketUrl: 'builtin' })
-  assert.equal((await api('settings')).marketUrl, 'builtin')
-  assert.equal((await api('settings/test-market', 'POST', { marketUrl: '' })).count, 3)
+  assert.deepEqual(await api('plugins'), [])
+  assert.equal((await api('settings/test-market', 'POST', { marketUrl: '' })).count, 0)
   const catalog = await api('plugins/market')
   assert.ok(catalog.isBuiltin)
-  assert.equal(catalog.plugins.length, 3)
+  assert.deepEqual(catalog.plugins, [])
+  assert.deepEqual((await api('plugins/market-index.json')).plugins, [])
+  assert.equal((await request('/api/plugins/inspect', 'POST', { source: 'market', id: 'group-stats' })).status, 404)
+  await api('settings', 'PUT', { marketUrl: 'builtin' })
+  assert.deepEqual((await api('plugins/market')).plugins, [])
+
   const id = 'group-stats', path = 'plugins/' + id
-  const item = (await api('plugins/market-index.json')).plugins.find(p => p.id === id)
-  assert.match(item.sha256, /^[a-f0-9]{64}$/)
+  const item = { manifest: fixtureManifest }
   const manifest = ['manifest.json', JSON.stringify(item.manifest)]
-  const upload = zip([manifest, ['main.py', 'x'.repeat(70000)], ['pages/stats.html', '<style></style>']])
+  const upload = zip([manifest, ['main.py', 'x'.repeat(70000)], ['pages/stats.html', '<style>.box{color:inherit}</style><script>void 0</script>'], ['README.md', 'Test plugin']])
   const endpoint = '/api/plugins/inspect-upload'
   assert.equal((await request(endpoint, 'POST', upload, { origin: 'https://other' })).status, 403)
   assert.equal((await request(endpoint, 'POST', zip([manifest, ['main.py']]))).status, 400)
   assert.equal((await api('plugins/inspect-upload', 'POST', upload)).manifest.id, id)
-  const inspect = () => api('plugins/inspect', 'POST', { source: 'market', id })
+  const inspect = () => api('plugins/inspect-upload', 'POST', upload)
   const { stageId, permissions } = await inspect()
   assert.ok(permissions.every(p => p.label && p.desc && typeof p.sensitive === 'boolean'))
   const install = stageId => api('plugins/install', 'POST', { stageId })
@@ -208,10 +220,10 @@ test('authenticated market, upload, install, logs, sandboxed pages, update and u
 test('remote checksum, DNS filtering, redirect restrictions and GitHub fallback', async t => {
   const { default: https } = await import('node:https')
   const { default: dns } = await import('node:dns/promises')
-  const { inspectMarket, inspectGitHub, testMarketUrl, bundledIndex } = await import('../server/plugin-installer.js')
+  const { inspectMarket, inspectGitHub, testMarketUrl } = await import('../server/plugin-installer.js')
   const { save } = await import('../server/store.js')
-  const { manifest } = bundledIndex().plugins[0]
-  const archive = zip([['manifest.json', JSON.stringify(manifest)], [manifest.entry, 'code', 8]])
+  const manifest = fixtureManifest
+  const archive = zip([['manifest.json', JSON.stringify(manifest)], [manifest.entry, 'code', 8], ['pages/stats.html', '<style></style>']])
   const item = { id: manifest.id, version: manifest.version, downloadUrl: 'https://market.example/plugin',
     sha256: createHash('sha256').update(archive).digest('hex') }
   const marketUrl = 'https://market.example/index'

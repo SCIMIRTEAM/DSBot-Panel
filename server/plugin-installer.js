@@ -5,7 +5,7 @@ import { randomBytes, createHash } from 'node:crypto'
 import dns from 'node:dns/promises'
 import { BlockList, isIP } from 'node:net'
 import https from 'node:https'
-import { dir, bundledPluginsDir, pluginIdPattern, fail } from './config.js'
+import { dir, pluginIdPattern, fail } from './config.js'
 import { settings } from './store.js'
 import { run } from './helper-client.js'
 import { getPlugin, registerInstalled, accountList, stopPlugin, startPlugin } from './plugin-manager.js'
@@ -179,23 +179,9 @@ function installed(id) {
   catch (err) { if (err.status !== 404) throw err }
 }
 export const permissionsFor = manifest => manifest.permissions.map(id => ({ id, ...PERMISSIONS[id] }))
-const bundled = ['keyword-reply', 'group-welcome', 'group-stats']
-const include = path => !path.split(sep).includes('__pycache__')
-export function bundledIndex() {
-  return { version: 1, plugins: bundled.map(id => {
-    const root = join(bundledPluginsDir, id)
-    const { manifest, readme } = packageInfo(root)
-    check(manifest.id === id)
-    const hash = createHash('sha256')
-    for (const name of fs.readdirSync(root, { recursive: true }).filter(include).sort()) {
-      const path = join(root, name)
-      if (!fs.lstatSync(path).isFile()) continue
-      const data = fs.readFileSync(path)
-      hash.update(JSON.stringify([name, data.length])).update(data)
-    }
-    return { ...manifest, manifest, readme, category: manifest.types[0],
-      source: { type: 'bundled', id }, sha256: hash.digest('hex') }
-  }) }
+// Older panels saved 'builtin'; those settings now show an empty market.
+export function emptyIndex() {
+  return { version: 1, plugins: [] }
 }
 export function validateMarketUrl(url) {
   check(typeof url === 'string', '市场地址无效')
@@ -205,7 +191,7 @@ export function validateMarketUrl(url) {
 }
 export async function market(marketUrl = settings().marketUrl) {
   const isBuiltin = validateMarketUrl(marketUrl)
-  const index = isBuiltin ? bundledIndex() : json(await download(marketUrl, { index: true }))
+  const index = isBuiltin ? emptyIndex() : json(await download(marketUrl, { index: true }))
   check(index?.version && Array.isArray(index.plugins), '市场索引无效')
   const plugins = index.plugins.map(item => {
     const id = item?.id ?? item?.manifest?.id
@@ -272,8 +258,7 @@ export async function inspectMarket(id) {
   const { plugins, isBuiltin, marketUrl } = await market()
   const item = plugins.find(p => p.id === id)
   if (!item) fail(404, '市场插件不存在')
-  if (isBuiltin) return inspect(item.source, root =>
-    fs.cpSync(join(bundledPluginsDir, id), root, { recursive: true, filter: include }), item)
+  if (isBuiltin) fail(404, '市场插件不存在')
   check(typeof item.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(item.sha256), '市场摘要无效')
   const buffer = await download(item.downloadUrl)
   check(createHash('sha256').update(buffer).digest('hex') === item.sha256.toLowerCase(), '市场摘要不匹配')
