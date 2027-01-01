@@ -37,15 +37,73 @@ function requirePermission(p, permission) {
   if (!p.manifest.permissions.includes(permission)) fail(403, '缺少权限：' + permission)
 }
 function numericId(value) {
-  if (!['string','number'].includes(typeof value) || !/^[0-9]{1,16}$/.test(value))
+  if (!['string','number'].includes(typeof value) || !/^[0-9]{1,16}$/.test(String(value)))
     fail(400, '号码无效')
   return Number(value)
 }
+
+const ALLOWED_SEGMENT_TYPES = new Set(['text', 'image', 'record', 'at', 'reply', 'face'])
+const MAX_MEDIA_URI_LEN = 12 * 1024 * 1024
+
+export function validateMessagePayload(message) {
+  if (typeof message === 'string') {
+    if (!message.length || message.length > 4000) fail(400, '消息长度应为 1 至 4000')
+    return message
+  }
+  if (!Array.isArray(message) || !message.length || message.length > 50)
+    fail(400, '消息段应为 1 至 50 个元素的数组')
+  let totalText = 0
+  const cleaned = []
+  for (const seg of message) {
+    if (!seg || typeof seg !== 'object' || !ALLOWED_SEGMENT_TYPES.has(seg.type))
+      fail(400, '不支持的消息段类型：' + seg?.type)
+    const d = seg.data && typeof seg.data === 'object' ? seg.data : {}
+    if (seg.type === 'text') {
+      if (typeof d.text !== 'string') fail(400, 'text 消息段缺少文本')
+      totalText += d.text.length
+      if (totalText > 4000) fail(400, '消息文本总长度超过 4000')
+      cleaned.push({ type: 'text', data: { text: d.text } })
+    } else if (seg.type === 'image') {
+      if (typeof d.file !== 'string' || !d.file.length || d.file.length > MAX_MEDIA_URI_LEN)
+        fail(400, 'image 消息段 file 无效')
+      const out = { file: d.file }
+      if (typeof d.summary === 'string') out.summary = d.summary.slice(0, 200)
+      if (d.sub_type !== undefined) out.sub_type = d.sub_type
+      cleaned.push({ type: 'image', data: out })
+    } else if (seg.type === 'record') {
+      if (typeof d.file !== 'string' || !d.file.length || d.file.length > MAX_MEDIA_URI_LEN)
+        fail(400, 'record 消息段 file 无效')
+      cleaned.push({ type: 'record', data: { file: d.file } })
+    } else if (seg.type === 'at') {
+      const qq = String(d.qq ?? '')
+      if (qq !== 'all' && !/^[0-9]{1,16}$/.test(qq)) fail(400, 'at 消息段 qq 无效')
+      cleaned.push({ type: 'at', data: { qq } })
+    } else if (seg.type === 'reply') {
+      const rid = String(d.id ?? '')
+      if (!rid.length || rid.length > 64) fail(400, 'reply 消息段 id 无效')
+      cleaned.push({ type: 'reply', data: { id: rid } })
+    } else if (seg.type === 'face') {
+      const fid = String(d.id ?? '')
+      if (!/^[0-9]{1,6}$/.test(fid)) fail(400, 'face 消息段 id 无效')
+      cleaned.push({ type: 'face', data: { id: fid } })
+    }
+  }
+  return cleaned
+}
+
 const permissions = new Map([
-  ['send_group_msg', 'message.send'], ['send_private_msg', 'message.send'],
-  ['get_group_list', 'group.read'], ['get_group_member_list', 'group.read'],
+  ['send_group_msg', 'message.send'],
+  ['send_private_msg', 'message.send'],
+  ['set_input_status', 'message.send'],
+  ['get_group_list', 'group.read'],
+  ['get_group_member_list', 'group.read'],
   ['get_friend_list', 'friend.read'],
+  ['get_record', 'media.read'],
+  ['get_image', 'media.read'],
+  ['get_msg', 'media.read'],
+  ['set_friend_add_request', 'friend.manage'],
 ])
+
 export async function handleCall(id, method, params = {}) {
   const p = enabled(id)
   if (method === 'get_config') return { config: p.config, accounts: p.accounts }
@@ -57,16 +115,60 @@ export async function handleCall(id, method, params = {}) {
   if (!permissions.has(method)) fail(400, '未知插件方法')
   const permission = permissions.get(method)
   requirePermission(p, permission)
-  const account = accounts.find(a => a.qq === params?.qq)
+  const account = accounts.find(a => a.qq === String(params?.qq ?? ''))
   if (!account || !p.accounts.includes(account.qq)) fail(403, '账号不存在或未授权')
-  if (permission === 'message.send') {
+
+  if (method === 'send_group_msg' || method === 'send_private_msg') {
     const key = method === 'send_group_msg' ? 'group_id' : 'user_id'
     const target = numericId(params[key])
-    const { message } = params
-    if (typeof message !== 'string' || !message.length || message.length > 4000)
-      fail(400, '消息长度应为 1 至 4000')
-    if (!limiter.allow(id)) fail(429, '发送频率超限，已触发防风控限流')
+    const message = validateMessagePayload(params.message)
+    const rlOpts = p.rateLimit ?? p.manifest.limits?.rateLimit
+    if (!limiter.allow(id + ':' + account.qq, rlOpts))
+      fail(429, '发送频率超限，已触发防风控限流')
     return call(account, method, { [key]: target, message })
+  }
+  if (method === 'set_input_status') {
+    const user_id = numericId(params.user_id)
+    const event_type = Number.isInteger(params.event_type) ? params.event_type : 1
+    try {
+      return await call(account, 'set_input_status', { user_id, event_type })
+    } catch {
+      return { ok: false, unsupported: true }
+    }
+  }
+  if (method === 'get_record') {
+    if (typeof params.file !== 'string' || !params.file.length) fail(400, 'file 参数无效')
+    const body = { file: params.file }
+    if (typeof params.out_format === 'string' && /^[a-z0-9]{1,8}$/i.test(params.out_format))
+      body.out_format = params.out_format
+    try {
+      return await call(account, 'get_record', body)
+    } catch {
+      return { ok: false, unsupported: true }
+    }
+  }
+  if (method === 'get_image') {
+    if (typeof params.file !== 'string' || !params.file.length) fail(400, 'file 参数无效')
+    try {
+      return await call(account, 'get_image', { file: params.file })
+    } catch {
+      return { ok: false, unsupported: true }
+    }
+  }
+  if (method === 'get_msg') {
+    const mid = params.message_id
+    if (mid === undefined || mid === null || !String(mid).length) fail(400, 'message_id 参数无效')
+    try {
+      return await call(account, 'get_msg', { message_id: /^\d+$/.test(String(mid)) ? Number(mid) : String(mid) })
+    } catch {
+      return { ok: false, unsupported: true }
+    }
+  }
+  if (method === 'set_friend_add_request') {
+    if (typeof params.flag !== 'string' || !params.flag.length) fail(400, 'flag 参数无效')
+    const body = { flag: params.flag, approve: params.approve !== false }
+    if (typeof params.remark === 'string' && params.remark.length) body.remark = params.remark.slice(0, 100)
+    return call(account, 'set_friend_add_request', body)
   }
   if (method === 'get_group_member_list')
     return call(account, method, { group_id: numericId(params.group_id) })

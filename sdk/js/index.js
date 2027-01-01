@@ -43,11 +43,17 @@ export function createPlugin(handlers = {}) {
         return result
       },
       getAccounts: () => call('get_accounts'),
-      sendGroupMessage: (qq, group_id, message) => call('send_group_msg', { qq, group_id, message }),
-      sendPrivateMessage: (qq, user_id, message) => call('send_private_msg', { qq, user_id, message }),
-      getGroupList: qq => call('get_group_list', { qq }),
-      getGroupMemberList: (qq, group_id) => call('get_group_member_list', { qq, group_id }),
-      getFriendList: qq => call('get_friend_list', { qq }),
+      sendGroupMessage: (qq, group_id, message, timeoutMs) => call('send_group_msg', { qq, group_id, message }, timeoutMs),
+      sendPrivateMessage: (qq, user_id, message, timeoutMs) => call('send_private_msg', { qq, user_id, message }, timeoutMs),
+      getGroupList: (qq, timeoutMs) => call('get_group_list', { qq }, timeoutMs),
+      getGroupMemberList: (qq, group_id, timeoutMs) => call('get_group_member_list', { qq, group_id }, timeoutMs),
+      getFriendList: (qq, timeoutMs) => call('get_friend_list', { qq }, timeoutMs),
+      getRecord: (qq, file, out_format, timeoutMs) => call('get_record', { qq, file, ...(out_format ? { out_format } : {}) }, timeoutMs),
+      getImage: (qq, file, timeoutMs) => call('get_image', { qq, file }, timeoutMs),
+      getMsg: (qq, message_id, timeoutMs) => call('get_msg', { qq, message_id }, timeoutMs),
+      setInputStatus: (qq, user_id, event_type = 1, timeoutMs) => call('set_input_status', { qq, user_id, event_type }, timeoutMs),
+      setFriendAddRequest: (qq, flag, approve = true, remark = '', timeoutMs) =>
+        call('set_friend_add_request', { qq, flag, approve, ...(remark ? { remark } : {}) }, timeoutMs),
     }
     async function receive(msg) {
       if (!ready) {

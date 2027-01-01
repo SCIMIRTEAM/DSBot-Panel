@@ -393,13 +393,29 @@ def plugin_override(plugin, tree):
         arg = '"' + arg.replace('"', r'\"') + '"'
     lines = ['[Service]', f'WorkingDirectory={root}']
     if runtime == 'python':
+        py_paths = [f'{SDK_DIR}/python', '/opt/dsbot-panel/plugin-libs', '/opt/dsbot-panel/ai-chat-libs']
         lines += [f'ExecStart=/usr/bin/python3 -s -B {arg}',
-                  f'Environment=PYTHONPATH={SDK_DIR}/python',
+                  f'Environment=PYTHONPATH={":".join(py_paths)}',
                   'Environment=PYTHONUNBUFFERED=1']
     else:
         lines += [f'ExecStart={NODE} {arg}', f'Environment=DSBOT_SDK_DIR={SDK_DIR}/js']
     if 'network' in permissions:
         lines += ['RestrictAddressFamilies=', 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6']
+    limits = manifest.get('limits')
+    if limits is not None:
+        require(isinstance(limits, dict))
+        if 'memoryMB' in limits:
+            mem = limits['memoryMB']
+            require(isinstance(mem, int) and not isinstance(mem, bool) and 64 <= mem <= 2048)
+            lines.append(f'MemoryMax={mem}M')
+        if 'cpuQuota' in limits:
+            cpu = limits['cpuQuota']
+            require(isinstance(cpu, int) and not isinstance(cpu, bool) and 10 <= cpu <= 400)
+            lines.append(f'CPUQuota={cpu}%')
+        if 'tasksMax' in limits:
+            tasks = limits['tasksMax']
+            require(isinstance(tasks, int) and not isinstance(tasks, bool) and 16 <= tasks <= 512)
+            lines.append(f'TasksMax={tasks}')
     return ('\n'.join(lines) + '\n').encode()
 
 

@@ -1,3 +1,5 @@
+import asyncio
+import inspect
 import json
 import os
 import signal
@@ -9,17 +11,56 @@ import uuid
 
 
 class DSBotPlugin:
-    def __init__(self):
+    def __init__(self, default_timeout=15):
         self._events = {}
         self._config_handler = self._query_handler = None
         self._lock = threading.Lock()
         self._pending = {}
         self._socket = None
         self._stop = threading.Event()
+        self.default_timeout = float(default_timeout)
+        self._loop = None
+        self._loop_thread = None
 
     @property
     def state_dir(self):
         return os.getenv("STATE_DIRECTORY") or "/tmp"
+
+    @property
+    def loop(self):
+        if self._loop is None:
+            with self._lock:
+                if self._loop is None:
+                    loop = asyncio.new_event_loop()
+                    ready = threading.Event()
+
+                    def _runner():
+                        asyncio.set_event_loop(loop)
+                        ready.set()
+                        loop.run_forever()
+
+                    t = threading.Thread(target=_runner, name="dsbot-asyncio", daemon=True)
+                    t.start()
+                    ready.wait()
+                    self._loop = loop
+                    self._loop_thread = t
+        return self._loop
+
+    def run_coro(self, coro, timeout=None):
+        fut = asyncio.run_coroutine_threadsafe(coro, self.loop)
+        return fut.result(timeout=timeout)
+
+    def submit_coro(self, coro):
+        fut = asyncio.run_coroutine_threadsafe(coro, self.loop)
+
+        def _done(f):
+            try:
+                f.result()
+            except Exception as exc:
+                self.log("error", exc)
+
+        fut.add_done_callback(_done)
+        return fut
 
     def on(self, event_type):
         def register(fn):
@@ -48,14 +89,15 @@ class DSBotPlugin:
                 raise ConnectionError("插件未连接")
             self._socket.sendall(data)
 
-    def call(self, method, params=None, timeout=15):
+    def call(self, method, params=None, timeout=None):
+        wait_s = self.default_timeout if timeout is None else timeout
         key = str(uuid.uuid4())
         done, reply = threading.Event(), {}
         with self._lock:
             self._pending[key] = done, reply
         try:
             self._send(dict(type="call", id=key, method=method, params=params or {}))
-            if not done.wait(timeout):
+            if not done.wait(wait_s):
                 raise TimeoutError(method)
             if not reply.get("ok"):
                 raise RuntimeError(reply.get("error", "插件连接断开"))
@@ -64,41 +106,122 @@ class DSBotPlugin:
             with self._lock:
                 self._pending.pop(key, None)
 
-    def get_config(self):
-        return self.call("get_config")
+    async def acall(self, method, params=None, timeout=None):
+        return await asyncio.to_thread(self.call, method, params, timeout)
 
-    def get_accounts(self):
-        return self.call("get_accounts")
+    def get_config(self, timeout=None):
+        return self.call("get_config", timeout=timeout)
 
-    def send_group_message(self, qq, group_id, message):
-        return self.call("send_group_msg", dict(qq=qq, group_id=group_id, message=message))
+    def get_accounts(self, timeout=None):
+        return self.call("get_accounts", timeout=timeout)
 
-    def send_private_message(self, qq, user_id, message):
-        return self.call("send_private_msg", dict(qq=qq, user_id=user_id, message=message))
+    def send_group_message(self, qq, group_id, message, timeout=None):
+        return self.call("send_group_msg", dict(qq=qq, group_id=group_id, message=message), timeout=timeout)
 
-    def get_group_list(self, qq, timeout=15):
-        return self.call("get_group_list", dict(qq=qq), timeout)
+    def send_private_message(self, qq, user_id, message, timeout=None):
+        return self.call("send_private_msg", dict(qq=qq, user_id=user_id, message=message), timeout=timeout)
 
-    def get_group_member_list(self, qq, group_id):
-        return self.call("get_group_member_list", dict(qq=qq, group_id=group_id))
+    def get_group_list(self, qq, timeout=None):
+        return self.call("get_group_list", dict(qq=qq), timeout=timeout)
 
-    def get_friend_list(self, qq):
-        return self.call("get_friend_list", dict(qq=qq))
+    def get_group_member_list(self, qq, group_id, timeout=None):
+        return self.call("get_group_member_list", dict(qq=qq, group_id=group_id), timeout=timeout)
+
+    def get_friend_list(self, qq, timeout=None):
+        return self.call("get_friend_list", dict(qq=qq), timeout=timeout)
+
+    def get_record(self, qq, file, out_format=None, timeout=None):
+        params = dict(qq=qq, file=file)
+        if out_format:
+            params["out_format"] = out_format
+        return self.call("get_record", params, timeout=timeout)
+
+    def get_image(self, qq, file, timeout=None):
+        return self.call("get_image", dict(qq=qq, file=file), timeout=timeout)
+
+    def get_msg(self, qq, message_id, timeout=None):
+        return self.call("get_msg", dict(qq=qq, message_id=message_id), timeout=timeout)
+
+    def set_input_status(self, qq, user_id, event_type=1, timeout=None):
+        return self.call("set_input_status", dict(qq=qq, user_id=user_id, event_type=event_type), timeout=timeout)
+
+    def set_friend_add_request(self, qq, flag, approve=True, remark="", timeout=None):
+        params = dict(qq=qq, flag=flag, approve=bool(approve))
+        if remark:
+            params["remark"] = remark
+        return self.call("set_friend_add_request", params, timeout=timeout)
+
+    # Async convenience wrappers
+    async def aget_config(self, timeout=None):
+        return await self.acall("get_config", timeout=timeout)
+
+    async def aget_accounts(self, timeout=None):
+        return await self.acall("get_accounts", timeout=timeout)
+
+    async def asend_group_message(self, qq, group_id, message, timeout=None):
+        return await self.acall("send_group_msg", dict(qq=qq, group_id=group_id, message=message), timeout=timeout)
+
+    async def asend_private_message(self, qq, user_id, message, timeout=None):
+        return await self.acall("send_private_msg", dict(qq=qq, user_id=user_id, message=message), timeout=timeout)
+
+    async def aget_group_list(self, qq, timeout=None):
+        return await self.acall("get_group_list", dict(qq=qq), timeout=timeout)
+
+    async def aget_group_member_list(self, qq, group_id, timeout=None):
+        return await self.acall("get_group_member_list", dict(qq=qq, group_id=group_id), timeout=timeout)
+
+    async def aget_friend_list(self, qq, timeout=None):
+        return await self.acall("get_friend_list", dict(qq=qq), timeout=timeout)
+
+    async def aget_record(self, qq, file, out_format=None, timeout=None):
+        params = dict(qq=qq, file=file)
+        if out_format:
+            params["out_format"] = out_format
+        return await self.acall("get_record", params, timeout=timeout)
+
+    async def aget_image(self, qq, file, timeout=None):
+        return await self.acall("get_image", dict(qq=qq, file=file), timeout=timeout)
+
+    async def aget_msg(self, qq, message_id, timeout=None):
+        return await self.acall("get_msg", dict(qq=qq, message_id=message_id), timeout=timeout)
+
+    async def aset_input_status(self, qq, user_id, event_type=1, timeout=None):
+        return await self.acall("set_input_status", dict(qq=qq, user_id=user_id, event_type=event_type), timeout=timeout)
+
+    async def aset_friend_add_request(self, qq, flag, approve=True, remark="", timeout=None):
+        params = dict(qq=qq, flag=flag, approve=bool(approve))
+        if remark:
+            params["remark"] = remark
+        return await self.acall("set_friend_add_request", params, timeout=timeout)
+
+    def _invoke(self, fn, *args, block=False):
+        if inspect.iscoroutinefunction(fn):
+            if block:
+                return self.run_coro(fn(*args))
+            self.submit_coro(fn(*args))
+            return None
+        res = fn(*args)
+        if inspect.isawaitable(res):
+            if block:
+                return self.run_coro(res)
+            self.submit_coro(res)
+            return None
+        return res
 
     def _dispatch(self, msg):
         if msg["type"] == "event":
             event = msg["event"]
             if event["type"] == "config.updated":
                 if self._config_handler:
-                    self._config_handler(event["config"])
+                    self._invoke(self._config_handler, event["config"])
             elif handler := self._events.get(event["type"]):
-                handler(event)
+                self._invoke(handler, event)
         elif msg["type"] == "request":
             try:
                 if msg["method"] != "page.query" or not self._query_handler:
                     raise ValueError("不支持的请求")
                 params = msg["params"]
-                result = self._query_handler(params["action"], params.get("params", {}))
+                result = self._invoke(self._query_handler, params["action"], params.get("params", {}), block=True)
                 self._send(dict(type="reply", id=msg["id"], ok=True, result=result))
             except Exception as exc:
                 self._send(dict(type="reply", id=msg["id"], ok=False, error=str(exc)))
@@ -156,6 +279,11 @@ class DSBotPlugin:
 
         def stop(*_):
             self._stop.set()
+            if self._loop is not None:
+                try:
+                    self._loop.call_soon_threadsafe(self._loop.stop)
+                except Exception:
+                    pass
             if sock is None:
                 return
             try:

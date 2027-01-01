@@ -1,15 +1,20 @@
 import { fail, pluginIdPattern, version } from './config.js'
 
 export const PERMISSIONS = {
-  'message.send': { label: '发送消息', desc: '向已启用账号的群聊或私聊发送消息', sensitive: true },
+  'message.send': { label: '发送消息', desc: '向已启用账号的群聊或私聊发送消息（含文本、图片、语音、@、引用、表情与输入状态）', sensitive: true },
   'group.read': { label: '读取群成员', desc: '获取群列表、群信息及群成员列表', sensitive: false },
   'friend.read': { label: '读取好友', desc: '获取好友列表', sensitive: false },
-  network: { label: '网络访问', desc: '允许插件进程访问外部网络', sensitive: true },
+  'media.read': { label: '读取媒体', desc: '下载或解析消息中的图片、语音与引用消息（get_image / get_record / get_msg）', sensitive: false },
+  'friend.manage': { label: '管理好友请求', desc: '同意或拒绝好友申请（set_friend_add_request）', sensitive: true },
+  network: { label: '网络访问', desc: '允许插件进程访问外部网络（含 HTTP/HTTPS 与 SOCKS 代理）', sensitive: true },
   'panel.page': { label: '注册面板页面', desc: '在侧边栏注册插件子页面（沙箱 iframe 展示）', sensitive: false },
   storage: { label: '本地存储', desc: '在插件专属目录读写持久化数据', sensitive: false },
 }
-export const EVENTS = ['message.group', 'message.private', 'notice.group_increase',
-  'notice.group_decrease', 'notice.group_recall', 'notice.poke']
+export const EVENTS = [
+  'message.group', 'message.private',
+  'notice.group_increase', 'notice.group_decrease', 'notice.group_recall', 'notice.poke',
+  'notice.friend_add', 'request.friend',
+]
 
 export function compareSemver(a, b) {
   const parts = s => s.split('-')[0].split('.').map(BigInt)
@@ -84,12 +89,43 @@ function schemaRule(rule, key, item = false, depth = 0) {
   if ('default' in rule) clean(rule, rule.default, key)
 }
 export function validateConfig(schema, value) {
-  if (schema === undefined) schema = { type: 'object', properties: {} }
-  check(plain(schema) && schema.type === 'object', 'configSchema')
-  schemaRule(schema, 'configSchema', true)
-  return cleanObject(schema, value)
+  check(plain(schema) && schema.type === 'object' && plain(schema.properties), 'configSchema')
+  for (const [key, rule] of Object.entries(schema.properties)) schemaRule(rule, key)
+  return cleanObject(schema, value ?? {})
 }
 export const defaultConfig = schema => validateConfig(schema, {})
+
+function cleanLimits(raw) {
+  if (raw === undefined) return undefined
+  check(plain(raw), 'limits')
+  const out = {}
+  if ('memoryMB' in raw) {
+    check(Number.isInteger(raw.memoryMB) && raw.memoryMB >= 64 && raw.memoryMB <= 2048, 'limits.memoryMB')
+    out.memoryMB = raw.memoryMB
+  }
+  if ('cpuQuota' in raw) {
+    check(Number.isInteger(raw.cpuQuota) && raw.cpuQuota >= 10 && raw.cpuQuota <= 400, 'limits.cpuQuota')
+    out.cpuQuota = raw.cpuQuota
+  }
+  if ('tasksMax' in raw) {
+    check(Number.isInteger(raw.tasksMax) && raw.tasksMax >= 16 && raw.tasksMax <= 512, 'limits.tasksMax')
+    out.tasksMax = raw.tasksMax
+  }
+  if ('rateLimit' in raw) {
+    check(plain(raw.rateLimit), 'limits.rateLimit')
+    const rl = {}
+    if ('burst' in raw.rateLimit) {
+      check(Number.isInteger(raw.rateLimit.burst) && raw.rateLimit.burst >= 1 && raw.rateLimit.burst <= 60, 'limits.rateLimit.burst')
+      rl.burst = raw.rateLimit.burst
+    }
+    if ('refillMs' in raw.rateLimit) {
+      check(Number.isInteger(raw.rateLimit.refillMs) && raw.rateLimit.refillMs >= 100 && raw.rateLimit.refillMs <= 60000, 'limits.rateLimit.refillMs')
+      rl.refillMs = raw.rateLimit.refillMs
+    }
+    out.rateLimit = rl
+  }
+  return out
+}
 
 const semver = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
 export function validateManifest(raw, panelVersion = version) {
@@ -123,7 +159,9 @@ export function validateManifest(raw, panelVersion = version) {
     string(minPanelVersion, 'minPanelVersion', Infinity, semver)
     if (compareSemver(panelVersion, minPanelVersion) < 0) fail(400, '需要面板版本 ' + minPanelVersion)
   }
+  const limits = cleanLimits(raw.limits)
   defaultConfig(configSchema)
   return structuredClone({ id, name, version: raw.version, author, description, runtime,
-    entry, types, events, permissions, pages: normalized, configSchema, minPanelVersion })
+    entry, types, events, permissions, pages: normalized, configSchema, minPanelVersion,
+    ...(limits !== undefined && { limits }) })
 }

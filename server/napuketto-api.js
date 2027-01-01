@@ -1,7 +1,15 @@
 import { accounts, append } from './store.js'
 import { run } from './helper-client.js'
 import { fail } from './config.js'
+
 const active = (list) => list.find((s) => s.enabled)
+
+function timeoutFor(method) {
+  if (method.startsWith('send')) return 30000
+  if (['get_record', 'get_image', 'get_msg'].includes(method)) return 15000
+  return 2200
+}
+
 export async function call(a, method, body = {}, milky = false) {
   const { onebot11: o, milky: m } = a.config
   const s = milky ? m : active(o.httpServers)
@@ -17,22 +25,22 @@ export async function call(a, method, body = {}, milky = false) {
           Authorization: 'Bearer ' + (milky ? m : o).token,
         },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(method.startsWith('send') ? 15000 : 2200),
+        signal: AbortSignal.timeout(timeoutFor(method)),
       },
     )
     const r = await res.json()
     if (
       !res.ok ||
       r.status === 'failed' ||
-      (r.retcode != null && r.retcode !== 0) ||
-      !r.data
+      (r.retcode != null && r.retcode !== 0)
     )
       throw Error()
-    return r.data
+    return r.data ?? { ok: true }
   } catch {
     fail(502, '账号接口不可用，请检查登录状态和接口配置')
   }
 }
+
 export async function inspect(a) {
   const service = await run(['service', 'status', a.qq])
   const running = ['active', 'activating'].includes(service.activeState)
@@ -85,6 +93,121 @@ export async function inspect(a) {
     },
   }
 }
+
+function unescapeCq(s) {
+  return String(s)
+    .replace(/&#91;/g, '[')
+    .replace(/&#93;/g, ']')
+    .replace(/&#44;/g, ',')
+    .replace(/&amp;/g, '&')
+}
+
+export function parseCqToSegments(raw) {
+  const str = String(raw ?? '')
+  const segs = []
+  const re = /\[CQ:([a-zA-Z0-9_.-]+)((?:,[^\]]*)?)\]/g
+  let last = 0
+  let m
+  while ((m = re.exec(str)) !== null) {
+    if (m.index > last) segs.push({ type: 'text', data: { text: unescapeCq(str.slice(last, m.index)) } })
+    const data = {}
+    const tail = m[2] || ''
+    if (tail) {
+      for (const pair of tail.slice(1).split(',')) {
+        const eq = pair.indexOf('=')
+        if (eq > 0) data[pair.slice(0, eq)] = unescapeCq(pair.slice(eq + 1))
+      }
+    }
+    segs.push({ type: m[1], data })
+    last = re.lastIndex
+  }
+  if (last < str.length) segs.push({ type: 'text', data: { text: unescapeCq(str.slice(last)) } })
+  return segs
+}
+
+export function normalizeSegments(message, rawMessage) {
+  if (Array.isArray(message)) {
+    return message
+      .filter((x) => x && typeof x.type === 'string')
+      .map((x) => ({
+        type: x.type,
+        data: x.data && typeof x.data === 'object' ? { ...x.data } : {},
+      }))
+  }
+  if (typeof message === 'string' && message.length) return parseCqToSegments(message)
+  if (typeof rawMessage === 'string' && rawMessage.length) return parseCqToSegments(rawMessage)
+  return []
+}
+
+function segmentsToText(segments) {
+  return segments
+    .map((x) => (x.type === 'text' ? String(x.data?.text ?? '') : '[' + x.type + ']'))
+    .join('')
+}
+
+// Per-account recent message cache for resolving quoted (reply) messages.
+const msgCaches = new Map()
+const MSG_CACHE_MAX = 500
+
+function cacheMessage(qq, entry) {
+  if (entry.messageId == null) return
+  let map = msgCaches.get(qq)
+  if (!map) {
+    map = new Map()
+    msgCaches.set(qq, map)
+  }
+  const key = String(entry.messageId)
+  map.delete(key)
+  map.set(key, entry)
+  if (map.size > MSG_CACHE_MAX) {
+    const oldest = map.keys().next().value
+    map.delete(oldest)
+  }
+}
+
+function buildReplyFromRaw(rawReply, replyId) {
+  if (!rawReply || typeof rawReply !== 'object') return null
+  const segments = normalizeSegments(rawReply.message, rawReply.raw_message)
+  const text = rawReply.raw_message ?? segmentsToText(segments)
+  return {
+    id: String(rawReply.message_id ?? replyId ?? ''),
+    userId: String(rawReply.user_id ?? rawReply.sender?.user_id ?? ''),
+    sender: {
+      userId: String(rawReply.user_id ?? rawReply.sender?.user_id ?? ''),
+      nickname: String(rawReply.sender?.nickname ?? ''),
+      card: String(rawReply.sender?.card ?? ''),
+    },
+    text: String(text ?? ''),
+    rawMessage: rawReply.raw_message,
+    segments,
+  }
+}
+
+async function resolveReply(a, r, segments) {
+  const replySeg = segments.find((s) => s.type === 'reply' && s.data?.id != null)
+  const replyId = replySeg ? String(replySeg.data.id) : (r.reply?.message_id != null ? String(r.reply.message_id) : null)
+  if (!replyId) return undefined
+  if (r.reply && typeof r.reply === 'object') return buildReplyFromRaw(r.reply, replyId)
+  const cached = msgCaches.get(a.qq)?.get(replyId)
+  if (cached) {
+    return {
+      id: replyId,
+      userId: cached.userId,
+      sender: cached.sender,
+      text: cached.text,
+      rawMessage: cached.rawMessage,
+      segments: cached.segments,
+    }
+  }
+  try {
+    const fetched = await call(a, 'get_msg', { message_id: /^d+$/.test(replyId) ? Number(replyId) : replyId })
+    if (fetched && typeof fetched === 'object' && !('ok' in fetched && Object.keys(fetched).length === 1)) {
+      return buildReplyFromRaw(fetched, replyId)
+    }
+  } catch {}
+  return { id: replyId, userId: '', sender: { userId: '', nickname: '', card: '' }, text: '', segments: [] }
+}
+
 const listeners = new Set()
 export function onEvent(listener) {
   listeners.add(listener)
@@ -138,9 +261,22 @@ async function connect(a, s, token) {
         groupId: r.group_id ? String(r.group_id) : undefined,
         userId: r.user_id ? String(r.user_id) : undefined,
       }
+      if (r.post_type === 'request') {
+        if (r.request_type === 'friend') {
+          emit(a.qq, {
+            ...common,
+            type: 'request.friend',
+            flag: String(r.flag ?? ''),
+            comment: String(r.comment ?? ''),
+          })
+        }
+        return
+      }
       if (r.post_type === 'notice') {
         if (r.notice_type === 'notify' && r.sub_type === 'poke')
           emit(a.qq, { ...common, type: 'notice.poke', targetId: String(r.target_id) })
+        else if (r.notice_type === 'friend_add')
+          emit(a.qq, { ...common, type: 'notice.friend_add' })
         else if (['group_increase', 'group_decrease', 'group_recall'].includes(r.notice_type))
           emit(a.qq, {
             ...common, type: 'notice.' + r.notice_type, operatorId: String(r.operator_id),
@@ -151,15 +287,23 @@ async function connect(a, s, token) {
       if (r.post_type !== 'message' || !['group', 'private'].includes(r.message_type)) return
       const id = String(r.message_type === 'group' ? r.group_id : r.user_id)
       if (!/^\d{1,16}$/.test(id)) return
+      const segments = normalizeSegments(r.message, r.raw_message)
       const text =
         r.raw_message ??
-        (Array.isArray(r.message)
-          ? r.message
-              .map((x) =>
-                x.type === 'text' ? x.data.text : '[' + x.type + ']',
-              )
-              .join('')
-          : r.message)
+        (Array.isArray(r.message) ? segmentsToText(segments) : r.message)
+      const sender = {
+        userId: String(r.user_id || ''),
+        nickname: String(r.sender?.nickname || ''),
+        card: String(r.sender?.card || ''),
+      }
+      cacheMessage(a.qq, {
+        messageId: r.message_id,
+        userId: sender.userId,
+        sender,
+        text: String(text ?? ''),
+        rawMessage: r.raw_message,
+        segments,
+      })
       append(a.qq, {
         type: r.message_type,
         id,
@@ -167,15 +311,39 @@ async function connect(a, s, token) {
         from: String(r.sender?.card || r.sender?.nickname || r.user_id),
         time: Date.now(),
       })
-      emit(a.qq, {
-        ...common, type: 'message.' + r.message_type, messageId: r.message_id,
-        text, rawMessage: r.raw_message,
-        sender: {
-          userId: String(r.user_id || ''),
-          nickname: String(r.sender?.nickname || ''),
-          card: String(r.sender?.card || ''),
-        },
-      })
+      const baseEvent = {
+        ...common,
+        type: 'message.' + r.message_type,
+        messageId: r.message_id,
+        text,
+        rawMessage: r.raw_message,
+        segments,
+        sender,
+      }
+      const replySeg = segments.find((s) => s.type === 'reply' && s.data?.id != null)
+      const replyId = replySeg ? String(replySeg.data.id) : (r.reply?.message_id != null ? String(r.reply.message_id) : null)
+      if (!replyId) {
+        emit(a.qq, baseEvent)
+      } else if (r.reply && typeof r.reply === 'object') {
+        emit(a.qq, { ...baseEvent, reply: buildReplyFromRaw(r.reply, replyId) })
+      } else if (msgCaches.get(a.qq)?.has(replyId)) {
+        const cached = msgCaches.get(a.qq).get(replyId)
+        emit(a.qq, {
+          ...baseEvent,
+          reply: {
+            id: replyId,
+            userId: cached.userId,
+            sender: cached.sender,
+            text: cached.text,
+            rawMessage: cached.rawMessage,
+            segments: cached.segments,
+          },
+        })
+      } else {
+        resolveReply(a, r, segments).then((reply) => {
+          emit(a.qq, { ...baseEvent, ...(reply ? { reply } : {}) })
+        }).catch(() => emit(a.qq, baseEvent))
+      }
     } catch {
       console.warn('消息解析或保存失败')
     }

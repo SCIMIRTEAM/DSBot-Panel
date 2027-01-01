@@ -12,17 +12,19 @@ export class RateLimiter {
     this.now = now
     this.buckets = new Map()
   }
-  allow(id) {
+  allow(id, opts) {
+    const cap = opts?.capacity ?? opts?.burst ?? this.capacity
+    const refill = opts?.refillMs ?? this.refillMs
     const time = this.now()
-    const bucket = this.buckets.get(id) ?? { time, tokens: this.capacity }
-    const tokens = Math.min(this.capacity, bucket.tokens + Math.max(0, time - bucket.time) / this.refillMs)
+    const bucket = this.buckets.get(id) ?? { time, tokens: cap }
+    const tokens = Math.min(cap, bucket.tokens + Math.max(0, time - bucket.time) / refill)
     if (tokens < 1) return false
     this.buckets.set(id, { time, tokens: tokens - 1 })
     return true
   }
 }
 
-const limit = 256 * 1024
+const limit = 16 * 1024 * 1024
 function write(socket, data) {
   if (!socket?.writable || socket.writableLength > limit) return false
   socket.write(JSON.stringify(data) + '\n')
@@ -108,7 +110,7 @@ export function createPluginIpc({ runDir, onCall }) {
       }
     }
   }
-  function request(pluginId, method, params, timeoutMs = 5000) {
+  function request(pluginId, method, params, timeoutMs = 30000) {
     return new Promise((resolve, reject) => {
       const state = servers.get(pluginId)
       const id = randomUUID()
