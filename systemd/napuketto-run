@@ -1,0 +1,10 @@
+#!/bin/bash
+set -eu
+stub=/opt/napuketto/stub/libnapuketto_stub.so
+[[ $# == 1 && $1 =~ ^[1-9][0-9]{4,10}$ ]] || exit 78
+[[ ${NAPUKETTO_LINUX_STUB:-} == "$stub" && -s $stub && -r $stub && ! -L $stub ]] || exit 78
+[[ -n ${CREDENTIALS_DIRECTORY:-} && -r $CREDENTIALS_DIRECTORY/napuketto.toml ]] || exit 78
+[[ -d ${NAPUKETTO_QQ_FILES:-} ]] || exit 78
+export NAPUKETTO_CONFIG="$CREDENTIALS_DIRECTORY/napuketto.toml"
+rm -f -- "/var/lib/napuketto/$1/cache/qr/qrcode.png"
+exec /opt/node24/bin/node /opt/napuketto/node_modules/@napuketto/cli/dist/index.mjs -d /var/lib/napuketto -q "$1" --no-interactive

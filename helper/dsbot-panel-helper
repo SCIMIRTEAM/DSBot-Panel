@@ -1,0 +1,540 @@
+#!/usr/bin/python3 -I
+"""Privileged entry point. Never forward child diagnostics or configuration text."""
+import base64
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import tomllib
+import urllib.request
+from urllib.parse import urlsplit
+
+ROOT = Path('/opt/napuketto')
+DATA = Path('/var/lib/napuketto')
+ETC = Path('/etc/napuketto')
+ENV = ETC / 'qq.env'
+CONFIG = ETC / 'accounts'
+NODE = '/opt/node24/bin/node'
+CLI = Path('node_modules/@napuketto/cli/dist/index.mjs')
+STUB = ROOT / 'stub/libnapuketto_stub.so'
+QQ = r'[1-9][0-9]{4,10}'
+VERSION = r'[0-9]+(?:\.[0-9]+){2}-[0-9]+'
+SEMVER = r'[0-9]+\.[0-9]+\.[0-9]+'
+ACTIONS = ('start', 'stop', 'restart', 'enable', 'disable', 'status')
+os.environ.clear()
+os.environ.update(PATH='/opt/node24/bin:/usr/bin:/bin', LANG='C', TZ='UTC', HOME='/root')
+os.umask(0o077)
+
+
+def require(condition):
+    if not condition:
+        raise ValueError()
+
+
+def emit(obj):
+    print(json.dumps(obj, ensure_ascii=False), flush=True)
+
+
+def command(*args, user=False, cwd='/', timeout=90, env=None):
+    opts = dict(os.environ)
+    if user:
+        args = ('/usr/bin/setpriv', '--reuid=napuketto', '--regid=napuketto',
+                '--init-groups', '--no-new-privs', *args)
+        opts['HOME'] = str(DATA)
+    return subprocess.run(args, cwd=cwd, env=opts | (env or {}), timeout=timeout,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, check=True, text=True).stdout.strip()
+
+
+def validate(raw, qq):
+    doc = tomllib.loads(raw.decode())
+    fixed = dict(dataDir=str(DATA), autoRestart=False, restartDelayMs=60000,
+                 nativeMediaPatch=False, log=dict(format='single-line', level='info', banner=False))
+    accounts = doc.pop('accounts')
+    require(json.dumps(doc, sort_keys=True) == json.dumps(fixed, sort_keys=True))
+    require(type(accounts) is list and len(accounts) == 1)
+    a = accounts[0]
+    require(set(a) == {'qq', 'enabled', 'milky', 'onebot11'} and a['qq'] == qq and a['enabled'] is True)
+    ports = set()
+
+    def secret(value):
+        require(re.fullmatch(r'[!-~]{1,256}', value))
+
+    def listener(s):
+        require(set(s) == {'host', 'port', 'enabled'} and type(s['enabled']) is bool)
+        require(s['host'] in ('127.0.0.1', '0.0.0.0'))
+        p = s['port']
+        require(type(p) is int and 1024 <= p <= 65535 and p not in ports)
+        ports.add(p)
+
+    secret(a['milky'].pop('token'))
+    listener(a['milky'])
+    ob = a['onebot11']
+    secret(ob.pop('token'))
+    for key in ('httpServers', 'wsServers'):
+        items = ob.pop(key)
+        require(type(items) is list and 1 <= len(items) <= 16)
+        for s in items:
+            listener(s)
+    for key, schemes in [('wsReverseUrls', ('ws', 'wss')), ('httpPostUrls', ('http', 'https'))]:
+        items = ob.pop(key, [])
+        require(type(items) is list and len(items) <= 16)
+        for item in items:
+            if 'token' in item:
+                secret(item.pop('token'))
+            require(set(item) == {'enabled', 'url'} and type(item['enabled']) is bool)
+            require(re.fullmatch(r'[!-~]{1,2048}', item['url']))
+            url = urlsplit(item['url'])
+            require(url.scheme in schemes and url.hostname and url.port != 0 and not url.username)
+    require(not ob)
+
+
+def atomic(path, raw, qq=None):
+    fd, name = tempfile.mkstemp(dir=path.parent, suffix=path.suffix)
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(raw)
+            f.flush()
+            os.fsync(fd)
+        if qq:
+            command(NODE, ROOT / CLI, '-d', DATA, 'config', 'validate', '--config', name)
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def qr(qq):
+    # Pin every path component so a writable account directory cannot redirect root.
+    fd = os.open(DATA, os.O_DIRECTORY)
+    try:
+        for part in (qq, 'cache', 'qr'):
+            child = os.open(part, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        with os.fdopen(os.open('qrcode.png', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                               dir_fd=fd), 'rb') as f:
+            s = os.fstat(f.fileno())
+            if stat.S_ISREG(s.st_mode) and 8 < s.st_size <= 2097152:
+                raw = f.read(s.st_size)
+                if raw.startswith(b'\x89PNG\r\n\x1a\n'):
+                    return dict(exists=True, size=len(raw), mtimeMs=s.st_mtime_ns // 1000000,
+                                base64=base64.b64encode(raw).decode())
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+    return dict(exists=False)
+
+
+def unit(qq):
+    return f'napuketto@{qq}.service'
+
+
+def service(action, qq):
+    if action in ('start', 'restart'):
+        require((CONFIG / (qq + '.toml')).is_file() and STUB.is_file() and not STUB.is_symlink())
+    return unit_service(action, unit(qq))
+
+
+def unit_service(action, name):
+    if action != 'status':
+        command('systemctl', action, name)
+        return dict(ok=True)
+    keys = 'ActiveState,SubState,ActiveEnterTimestamp,MainPID,NRestarts'
+    lines = command('systemctl', 'show', name, '--property=' + keys)
+    d = dict(line.split('=', 1) for line in lines.splitlines())
+    return dict(activeState=d['ActiveState'], subState=d['SubState'],
+                activeEnterTimestamp=d['ActiveEnterTimestamp'], mainPid=int(d['MainPID']),
+                nRestarts=int(d['NRestarts']))
+
+
+def current():
+    m = re.search(r'''^NAPUKETTO_QQ_FILES=["']?''' + re.escape(str(DATA)) +
+                  r'''/qq-files/linux-x64/(''' + VERSION + r''')/?["']?\s*$''', ENV.read_text(), re.M)
+    require(m)
+    return m[1]
+
+
+def wrapper(version):
+    require(re.fullmatch(VERSION, version))
+    base = DATA / 'qq-files/linux-x64' / version
+    paths = list(base.rglob('wrapper.node'))
+    return paths[0] if len(paths) == 1 else base / 'resources/app/wrapper.node'
+
+
+def cli_version(root):
+    v = json.loads((root / CLI.parent.parent / 'package.json').read_text())['version']
+    require(re.fullmatch(SEMVER, v))
+    return v
+
+
+def inspect_stub(version, qq=None):
+    path = wrapper(version)
+    data = dict(qq=version, stub=str(STUB), wrapper=str(path), exists=STUB.is_file(),
+                symbols=False, missing=[], processes=[], processCheck=True)
+    try:
+        require(not STUB.is_symlink())
+        exports = command('nm', '-D', '--defined-only', STUB, user=True)
+        imports = command('nm', '-D', '--undefined-only', path, user=True)
+        defined = {line.split()[-1].split('@')[0] for line in exports.splitlines()}
+        required = {'qq_magic_napi_register'}
+        # Only strong, unversioned QQ imports belong to this compatibility check.
+        for line in imports.splitlines():
+            fields = line.split()
+            if len(fields) == 2 and fields[0] == 'U' and fields[1].startswith(('qq_', 'napuketto_')):
+                required.add(fields[1])
+        data['missing'] = sorted(required - defined)
+        data['symbols'] = not data['missing']
+    except (ValueError, OSError, subprocess.SubprocessError):
+        pass
+    try:
+        units = command('systemctl', 'list-units', '--state=running', '--plain',
+                        '--no-legend', '--no-pager', unit(qq or '*'))
+        for number in re.findall(r'napuketto@(' + QQ + r')\.service', units):
+            pid = service('status', number)['mainPid']
+            maps = Path(f'/proc/{pid}/maps').read_text()
+            loaded = any(line.endswith(' ' + str(STUB)) for line in maps.splitlines())
+            data['processes'].append(dict(qq=number, pid=pid, loaded=loaded))
+            data['processCheck'] &= loaded
+    except (ValueError, OSError, subprocess.SubprocessError):
+        data['processCheck'] = False
+    return data
+
+
+def versions():
+    try:
+        qq = current()
+    except (OSError, ValueError):
+        qq = None
+    try:
+        cli = cli_version(ROOT)
+    except (OSError, ValueError, KeyError):
+        cli = None
+    return dict(qq=qq, cli=cli)
+
+
+def order(v):
+    return tuple(map(int, re.split('[.-]', v)))
+
+
+def latest_qq(root):
+    def scan(obj, linux=False, version=None):
+        if isinstance(obj, list):
+            for x in obj:
+                yield from scan(x, linux, version)
+        elif isinstance(obj, dict):
+            platform = str(obj.get('platform', '')) + '-' + str(obj.get('arch', ''))
+            linux |= platform == 'linux-x64' or 'linux-x64' in obj
+            v = str(obj.get('version', version))
+            if linux and re.fullmatch(VERSION, v):
+                yield v
+            for key, value in obj.items():
+                if re.fullmatch(VERSION, key):
+                    if linux or 'linux-x64' in str(value):
+                        yield key
+                    yield from scan(value, linux, key)
+                else:
+                    yield from scan(value, linux or key == 'linux-x64', v)
+        elif linux and isinstance(obj, str) and re.fullmatch(VERSION, obj):
+            yield obj
+    loader = root / 'node_modules/@napuketto/loader'
+    return max((v for f in loader.rglob('releases.json') for v in scan(json.loads(f.read_text()))),
+               key=order, default=None)
+
+
+def check():
+    result = versions() | dict(latestCli=None, latestQQ=latest_qq(ROOT))
+    try:
+        with urllib.request.urlopen('https://registry.npmjs.org/@napuketto/cli/latest', timeout=8) as r:
+            v = json.loads(r.read(1048576))['version']
+            if re.fullmatch(SEMVER, v):
+                result['latestCli'] = v
+    except (OSError, ValueError, KeyError):
+        pass
+    result['available'] = any(result[k] and result[t] and order(result[t]) > order(result[k])
+                              for k, t in [('qq', 'latestQQ'), ('cli', 'latestCli')])
+    return result
+
+
+def upgrade():
+    def report(step, status='running', detail=''):
+        emit(dict(step=step, status=status, detail=detail))
+
+    info = check()
+    require(info['qq'] and info['cli'] and STUB.is_file() and not STUB.is_symlink())
+    if not info['available']:
+        require(info['latestCli'] and info['latestQQ'])
+        report('完成', 'success', '已是最新版本')
+        return 0
+    report('备份')
+    backup = Path(tempfile.mkdtemp(prefix='.backup-', dir=ROOT))
+    files = ['package.json', 'package-lock.json']
+    for path in [ROOT / x for x in files] + [ENV]:
+        shutil.copy2(path, backup / path.name)
+    changed = []
+    try:
+        with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+            stage = Path(tmp)
+            target = info['latestCli']
+            update = target and order(target) > order(info['cli'])
+            if update:
+                report('安装 Napuketto', detail=target)
+                for name in files:
+                    shutil.copy2(backup / name, stage / name)
+                # The separate stage contains no live stub or credentials.
+                os.umask(0o022)
+                stage.chmod(0o755)
+                try:
+                    command('/opt/node24/bin/npm', 'install', '--ignore-scripts', '--no-audit',
+                            '--no-fund', '--save-exact', '@napuketto/cli@' + target,
+                            cwd=stage, timeout=480)
+                finally:
+                    os.umask(0o077)
+                for path in (stage / 'node_modules').rglob('*'):
+                    if ('stub' in str(path.relative_to(stage)).lower() and
+                            path.suffix.lower() in ('.so', '.dll', '.dylib', '.node')):
+                        path.unlink()
+                require(cli_version(stage) == target)
+            root = stage if update else ROOT
+            v = info['qq']
+            candidate = latest_qq(root)
+            if candidate and order(candidate) > order(v):
+                report('更新 QQ', detail=candidate)
+                command(NODE, root / CLI, '-d', DATA, 'qq', 'update', user=True, timeout=480,
+                        env={'NAPUKETTO_LINUX_STUB': str(STUB)})
+                v = candidate
+            report('校验符号与加载')
+            require(inspect_stub(v)['symbols'])
+            command('env', 'LD_PRELOAD=' + str(STUB), NODE, '-e',
+                    'process.dlopen(module,process.argv[1],2)', wrapper(v), user=True, timeout=20)
+            report('切换版本')
+            if update:
+                # Never activate a release which rejects an existing account.
+                for config in CONFIG.glob('*.toml'):
+                    require(re.fullmatch(QQ, config.stem))
+                    command(NODE, root / CLI, '-d', DATA, 'config', 'validate', '--config', config)
+                for name in ['node_modules', *files]:
+                    if name == 'node_modules':
+                        os.replace(ROOT / name, backup / name)
+                    changed.append(name)
+                    os.replace(stage / name, ROOT / name)
+            if v != info['qq']:
+                old = (backup / ENV.name).read_text()
+                atomic(ENV, old.replace('/linux-x64/' + info['qq'], '/linux-x64/' + v).encode())
+    except BaseException:
+        for name in reversed(changed):
+            if name == 'node_modules' and (ROOT / name).exists():
+                os.replace(ROOT / name, backup / 'rejected')
+            os.replace(backup / name, ROOT / name)
+        atomic(ENV, (backup / ENV.name).read_bytes())
+        report('回滚', 'failed', '升级失败，已恢复备份')
+        return 1
+    report('完成', 'success', '请逐个重启账号使新版本生效')
+    return 0
+
+
+PLUGIN_ID = r'[a-z0-9][a-z0-9-]{1,39}'
+PLUGINS_DIR = Path('/opt/dsbot-panel/plugins')
+STAGING_DIR = Path('/var/lib/dsbot-panel/plugin-staging')
+SDK_DIR = Path('/opt/dsbot-panel/sdk')
+SYSTEMD_DIR = Path('/etc/systemd/system')
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def plugin_mode(path, mode):
+    if os.geteuid() == 0:
+        os.chown(path, 0, 0)
+    path.chmod(mode)
+
+
+def copy_plugin(src, dest):
+    # Resolve each component under the already opened directory, never via a mutable ancestor.
+    for name in os.listdir(src):
+        info = os.stat(name, dir_fd=src, follow_symlinks=False)
+        target = dest / name
+        if stat.S_ISDIR(info.st_mode):
+            child = os.open(name, DIR_FLAGS, dir_fd=src)
+            try:
+                target.mkdir()
+                copy_plugin(child, target)
+                plugin_mode(target, 0o755)
+            finally:
+                os.close(child)
+        else:
+            require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=src)
+            with os.fdopen(fd, 'rb') as source:
+                actual = os.fstat(fd)
+                require(stat.S_ISREG(actual.st_mode) and actual.st_nlink == 1)
+                with target.open('xb') as output:
+                    shutil.copyfileobj(source, output)
+            plugin_mode(target, 0o644)
+
+
+def plugin_override(plugin, tree):
+    manifest = json.loads((tree / 'manifest.json').read_text(encoding='utf8'))
+    require(isinstance(manifest, dict) and manifest['id'] == plugin)
+    runtime, entry, permissions = (manifest[k] for k in ('runtime', 'entry', 'permissions'))
+    require(runtime in ('js', 'javascript', 'python'))
+    require(isinstance(permissions, list) and all(isinstance(x, str) for x in permissions))
+    require(isinstance(entry, str) and 1 <= len(entry) <= 120 and entry.strip())
+    require('..' not in entry and not re.search(r'[\\\x00-\x1f]|^[a-zA-Z]:', entry))
+    require(all(part not in ('', '.') for part in entry.split('/')) and (tree / entry).is_file())
+    root = PLUGINS_DIR / plugin
+    # Escape unit specifiers, environment expansion and argument separators.
+    arg = str(root / entry).replace('%', '%%').replace('$', '$$')
+    if re.search(r"""[\s"']""", arg):
+        arg = '"' + arg.replace('"', r'\"') + '"'
+    lines = ['[Service]', f'WorkingDirectory={root}']
+    if runtime == 'python':
+        lines += [f'ExecStart=/usr/bin/python3 -s -B {arg}',
+                  f'Environment=PYTHONPATH={SDK_DIR}/python',
+                  'Environment=PYTHONUNBUFFERED=1']
+    else:
+        lines += [f'ExecStart={NODE} {arg}', f'Environment=DSBOT_SDK_DIR={SDK_DIR}/js']
+    if 'network' in permissions:
+        lines += ['RestrictAddressFamilies=', 'RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6']
+    return ('\n'.join(lines) + '\n').encode()
+
+
+def swap_plugin(tree, target):
+    if not target.exists():
+        tree.rename(target)
+        return
+    # Linux RENAME_EXCHANGE atomically replaces even a nonempty directory.
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.renameat2(-100, os.fsencode(tree), -100, os.fsencode(target), 2):
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err))
+
+
+def install_plugin(plugin, stage, dropin):
+    require(re.fullmatch(r'[a-z0-9_-]{4,64}', stage))
+    parent = os.open(STAGING_DIR, DIR_FLAGS)
+    try:
+        PLUGINS_DIR.mkdir(exist_ok=True)
+        PLUGINS_DIR.chmod(0o755)
+        with tempfile.TemporaryDirectory(dir=PLUGINS_DIR) as tmp:
+            tree = Path(tmp) / 'plugin'
+            tree.mkdir()
+            src = os.open(stage, DIR_FLAGS, dir_fd=parent)
+            try:
+                copy_plugin(src, tree)
+            finally:
+                os.close(src)
+            override = plugin_override(plugin, tree)
+            plugin_mode(tree, 0o755)
+            dropin.mkdir(exist_ok=True)
+            dropin.chmod(0o755)
+            target = PLUGINS_DIR / plugin
+            conf = dropin / 'override.conf'
+            old = conf.read_bytes() if conf.exists() else None
+            swap_plugin(tree, target)
+            try:
+                atomic(conf, override)
+                conf.chmod(0o644)
+                command('systemctl', 'daemon-reload')
+            except Exception:
+                swap_plugin(target, tree)
+                if old is None:
+                    conf.unlink(missing_ok=True)
+                else:
+                    atomic(conf, old)
+                    conf.chmod(0o644)
+                raise
+        shutil.rmtree(stage, dir_fd=parent)
+    finally:
+        os.close(parent)
+
+
+def plugin_command(op, args):
+    if op == 'plugin-service':
+        action, plugin = args
+        require(action in ('start', 'stop', 'restart', 'status'))
+    elif op == 'plugin-install':
+        plugin, stage = args
+    else:
+        plugin, = args
+    require(re.fullmatch(PLUGIN_ID, plugin))
+    name = f'dsbot-plugin@{plugin}.service'
+    dropin = SYSTEMD_DIR / (name + '.d')
+    if op == 'plugin-service':
+        return unit_service(action, name)
+    if op == 'plugin-install':
+        install_plugin(plugin, stage, dropin)
+    else:
+        for action in ('stop', 'disable'):
+            try:
+                command('systemctl', action, name)
+            except subprocess.CalledProcessError:
+                if command('systemctl', 'show', name, '-p', 'LoadState', '--value') != 'not-found':
+                    raise
+        for path in (dropin, PLUGINS_DIR / plugin):
+            if path.exists():
+                shutil.rmtree(path)
+        command('systemctl', 'daemon-reload')
+    return dict(ok=True)
+
+
+def main(args):
+    op, *rest = args
+    if op in ('plugin-install', 'plugin-service', 'plugin-uninstall'):
+        emit(plugin_command(op, rest))
+        return 0
+    if op in ('upgrade-check', 'upgrade-run') and not rest:
+        if op == 'upgrade-run':
+            with open(ROOT / '.upgrade.lock', 'a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return upgrade()
+        emit(check())
+        return 0
+    if op == 'check-stub' and (not rest or len(rest) == 1 and re.fullmatch(QQ, rest[0])):
+        v = versions()
+        if v['qq']:
+            emit(v | inspect_stub(v['qq'], *rest))
+        else:
+            emit(v | dict(stub=str(STUB), exists=STUB.is_file(), symbols=False,
+                          missing=[], processes=[], processCheck=False, wrapper=None))
+        return 0
+    if op == 'service':
+        action, qq = rest
+        require(action in ACTIONS and re.fullmatch(QQ, qq))
+        emit(service(action, qq))
+        return 0
+    qq, *flags = rest
+    require(re.fullmatch(QQ, qq))
+    path = CONFIG / (qq + '.toml')
+    if op == 'write-account-config' and not flags:
+        raw = sys.stdin.buffer.read(65537)
+        require(0 < len(raw) <= 65536)
+        validate(raw, qq)
+        atomic(path, raw, qq)
+    elif op == 'delete-account-config' and flags in ([], ['--purge-data']):
+        service('stop', qq)
+        service('disable', qq)
+        path.unlink(missing_ok=True)
+        if flags and (DATA / qq).exists():
+            require(shutil.rmtree.avoids_symlink_attacks)
+            shutil.rmtree(DATA / qq)
+    elif op == 'read-qr' and not flags:
+        emit(qr(qq))
+        return 0
+    else:
+        raise ValueError()
+    emit(dict(ok=True))
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Exception:
+        emit(dict(step='操作失败', status='failed', detail='参数、环境或校验异常', error='操作失败'))
+        sys.exit(1)

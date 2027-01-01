@@ -1,0 +1,116 @@
+--- a/node_modules/@napuketto/adapter/dist/onebot11-60ff15a7.mjs
++++ b/node_modules/@napuketto/adapter/dist/onebot11-60ff15a7.mjs
+@@ -8,6 +8,105 @@
+ import { AUDIO_FORMATS, DEFAULT_DOWNLOAD_MAX_BYTES, MediaSizeLimitError, detectFileType, extractVideoFrame, getImageSize, getVideoInfo, transcodeAudio } from "@napuketto/media";
+ import { a as narrowSysMsgBlobs, d as processInboundBuddyReqs, f as assertTicketAccount, h as writeBase64Media, i as recognizeSysMsg, m as isBase64MediaUri, n as OBSERVED_UNNAMED_SYSMSG_KEYS, p as qqTicketDomain, r as processSysMsgBlob, t as extractEssenceSetSysMsg, u as BuddyReqDedup } from "./essence-a0752775.mjs";
+ import { HttpClient, HttpServer, WsClient, WsServer } from "@napuketto/network";
++// dsbot: 入站图片主动下载并发布到 ai-chat 插件可读的共享目录。
++import { chmodSync, copyFileSync, mkdirSync, readdirSync, statSync, unlinkSync } from "node:fs";
++import { join as dsbotJoin } from "node:path";
++const DSBOT_IMAGE_DIR = "/var/lib/dsbot-shared/qq-images";
++const DSBOT_IMAGE_MAX_AGE_MS = 6 * 60 * 60 * 1000;
++const DSBOT_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
++let dsbotLastSweep = 0;
++function dsbotSweepImages() {
++	const now = Date.now();
++	if (now - dsbotLastSweep < 10 * 60 * 1000) return;
++	dsbotLastSweep = now;
++	try {
++		for (const name of readdirSync(DSBOT_IMAGE_DIR)) {
++			const p = dsbotJoin(DSBOT_IMAGE_DIR, name);
++			try {
++				if (now - statSync(p).mtimeMs > DSBOT_IMAGE_MAX_AGE_MS) unlinkSync(p);
++			} catch {}
++		}
++	} catch {}
++}
++function dsbotLocalPic(pic) {
++	for (const p of [pic.picPath, pic.sourcePath]) {
++		if (typeof p !== "string" || !p.startsWith("/")) continue;
++		try {
++			const st = statSync(p);
++			if (st.isFile() && st.size > 0) return p;
++		} catch {}
++	}
++	return "";
++}
++function dsbotSleep(ms) {
++	return new Promise((resolve) => setTimeout(resolve, ms));
++}
++async function dsbotResolveInboundImages(msg, api, logger) {
++	try {
++		const pics = (msg.elements ?? []).filter((el) => el && el.elementType === 2 && el.picElement != null);
++		if (pics.length === 0) return;
++		const service = api?.msgApi?.service;
++		const peer = { chatType: msg.chatType, peerUid: msg.peerUid };
++		let latest = null;
++		const refresh = async () => {
++			try {
++				const raw = await service.getMsgsByMsgId(peer, [msg.msgId]);
++				const m = raw?.msgList?.[0];
++				if (m) latest = m;
++			} catch {}
++		};
++		for (const el of pics.slice(0, 5)) {
++			const pic = el.picElement;
++			if (receivedImageUrl(pic) !== void 0) continue;
++			let src = dsbotLocalPic(pic);
++			if (!src && service && typeof service.downloadRichMedia === "function" && el.elementId) {
++				try {
++					await service.downloadRichMedia({
++						fileModelId: "0",
++						downSourceType: 0,
++						downloadSourceType: 0,
++						triggerType: 1,
++						msgId: msg.msgId,
++						chatType: msg.chatType,
++						peerUid: msg.peerUid,
++						elementId: el.elementId,
++						elemId: el.elementId,
++						thumbSize: 0,
++						downloadType: 1
++					});
++				} catch (err) {
++					logger?.warn({ err: String(err?.message ?? err) }, "dsbot: downloadRichMedia 调用失败");
++				}
++				for (let i = 0; i < 24 && !src; i++) {
++					await dsbotSleep(250);
++					await refresh();
++					const found = latest?.elements?.find((e) => e.elementId === el.elementId && e.picElement != null);
++					if (found) src = dsbotLocalPic(found.picElement);
++				}
++			}
++			if (!src) {
++				logger?.warn({ chatType: msg.chatType }, "dsbot: 入站图片下载未完成");
++				continue;
++			}
++			const st = statSync(src);
++			if (st.size > DSBOT_IMAGE_MAX_BYTES) continue;
++			mkdirSync(DSBOT_IMAGE_DIR, { recursive: true, mode: 0o755 });
++			chmodSync(DSBOT_IMAGE_DIR, 0o755);
++			dsbotSweepImages();
++			const m = extname(src).toLowerCase().match(/^\.(jpe?g|png|gif|webp|bmp)$/);
++			const ext = m ? m[0] : ".jpg";
++			const safe = (v) => String(v ?? "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40);
++			const dest = dsbotJoin(DSBOT_IMAGE_DIR, safe(msg.msgId) + "_" + safe(el.elementId) + ext);
++			copyFileSync(src, dest);
++			chmodSync(dest, 0o644);
++			pic.picPath = dest;
++			logger?.info({ bytes: st.size }, "dsbot: 入站图片已发布");
++		}
++	} catch (err) {
++		logger?.warn({ err: String(err?.message ?? err) }, "dsbot: 入站图片处理失败");
++	}
++}
++
+ // src/onebot11/helper/media-index.ts
+ const MAX_MEDIA_KEYS = 8192;
+ var Ob11MediaIndex = class {
+@@ -3954,6 +4053,7 @@
+ 	* 广播消息事件：回填 ctx 后交纯函数翻译；ID 转换在 enrichment 批量完成。
+ 	*/
+ 	async broadcastMessageEvent(msg) {
++		await dsbotResolveInboundImages(msg, this.deps.api, this.deps.logger);
+ 		const ctx = await this.deps.enrich.messageContext(msg);
+ 		this.deps.broadcast(toOb11MessageEvent(msg, this.deps.selfUin, this.deps.api.messageUnique, this.messageFormat, ctx));
+ 	}

@@ -1,0 +1,1 @@
+dsbot-panel ALL=(root) NOPASSWD: /usr/local/libexec/dsbot-panel/helper *

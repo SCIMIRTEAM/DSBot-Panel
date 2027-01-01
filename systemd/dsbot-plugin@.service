@@ -1,0 +1,23 @@
+[Unit]
+Description=DSBot-Panel Plugin (%i)
+After=dsbot-panel.service
+PartOf=dsbot-panel.service
+
+[Service]
+Type=simple
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=128M
+CPUQuota=30%
+TasksMax=32
+StateDirectory=dsbot-plugin-%i
+EnvironmentFile=-/var/lib/dsbot-panel/plugin-tokens/%i.env
+ReadWritePaths=/run/dsbot-panel/plugins
+Restart=on-failure
+RestartSec=5

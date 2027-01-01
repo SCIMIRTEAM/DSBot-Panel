@@ -1,0 +1,21 @@
+[Unit]
+Description=DSBot-Panel
+After=network.target
+
+[Service]
+User=dsbot-panel
+Group=dsbot-panel
+SupplementaryGroups=systemd-journal
+EnvironmentFile=/etc/dsbot-panel/panel.env
+WorkingDirectory=/opt/dsbot-panel
+ExecStart=/opt/node24/bin/node /opt/dsbot-panel/server/index.js
+StateDirectory=dsbot-panel
+StateDirectoryMode=0700
+RuntimeDirectory=dsbot-panel
+RuntimeDirectoryMode=0755
+UMask=0077
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

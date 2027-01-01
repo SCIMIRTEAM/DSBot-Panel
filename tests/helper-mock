@@ -1,0 +1,36 @@
+#!/usr/bin/python3
+import sys, os, json, time
+from pathlib import Path
+root = Path(os.environ['DSBOT_DATA_DIR'])
+op,*args = sys.argv[1:]
+with (root/'calls').open('a') as f:
+    print(*sys.argv[1:], file=f)
+result = {'ok':True}
+if op in ('service','plugin-service'):
+    action,qq=args
+    if op=='plugin-service': qq='plugin-'+qq
+    active=root/(qq+'.active')
+    if action=='status':
+        result={'activeState':'active' if active.exists() else 'inactive'}
+        status=root/(qq+'.status')
+        if status.exists():
+            result=json.loads(status.read_text())
+    elif action=='stop':
+        active.unlink(missing_ok=True)
+    else:
+        active.touch()
+if op=='plugin-install':
+    (root/('plugin-'+args[0]+'.installed')).touch()
+if op=='plugin-uninstall':
+    for suffix in ('.installed','.active'):
+        (root/('plugin-'+args[0]+suffix)).unlink(missing_ok=True)
+if op=='read-qr':
+    result={'exists':True,'mtimeMs':int(time.time()*1000),'base64':''}
+if op=='write-account-config':
+    (root/(args[0]+'.toml')).write_bytes(sys.stdin.buffer.read())
+if op=='check-stub':
+    result={'processes':[],'processCheck':True}
+if op=='upgrade-run':
+    print(json.dumps(dict(step='check',status='running',detail='')))
+    result=dict(step='done',status='success',detail='')
+print(json.dumps(result))

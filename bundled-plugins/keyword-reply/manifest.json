@@ -1,0 +1,76 @@
+{
+  "id": "keyword-reply",
+  "name": "关键词自动回复",
+  "version": "1.0.0",
+  "author": "DSBot",
+  "description": "监听群聊与私聊消息，按自定义规则自动匹配关键词并回复，支持冷却防刷屏。",
+  "runtime": "js",
+  "entry": "index.js",
+  "types": [
+    "bot"
+  ],
+  "events": [
+    "message.group",
+    "message.private"
+  ],
+  "permissions": [
+    "message.send"
+  ],
+  "minPanelVersion": "0.1.0",
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "cooldownSec": {
+        "type": "integer",
+        "title": "单目标冷却时间（秒）",
+        "default": 5,
+        "minimum": 0,
+        "maximum": 3600
+      },
+      "ignoreSelf": {
+        "type": "boolean",
+        "title": "忽略机器人自身消息",
+        "default": true
+      },
+      "rules": {
+        "type": "array",
+        "title": "触发规则",
+        "default": [
+          {
+            "keyword": "dsbot测试ping",
+            "reply": "pong",
+            "matchType": "exact",
+            "enabled": true
+          }
+        ],
+        "items": {
+          "type": "object",
+          "properties": {
+            "keyword": {
+              "type": "string",
+              "title": "关键词"
+            },
+            "reply": {
+              "type": "string",
+              "title": "回复内容"
+            },
+            "matchType": {
+              "type": "string",
+              "title": "匹配方式",
+              "enum": [
+                "exact",
+                "contains"
+              ],
+              "default": "exact"
+            },
+            "enabled": {
+              "type": "boolean",
+              "title": "启用",
+              "default": true
+            }
+          }
+        }
+      }
+    }
+  }
+}

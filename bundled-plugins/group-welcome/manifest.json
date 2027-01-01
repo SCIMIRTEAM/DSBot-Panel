@@ -1,0 +1,43 @@
+{
+  "id": "group-welcome",
+  "name": "入群欢迎",
+  "version": "1.0.0",
+  "author": "DSBot",
+  "description": "新成员加入群聊时自动发送欢迎语，支持变量替换与指定群过滤。",
+  "runtime": "python",
+  "entry": "main.py",
+  "types": [
+    "bot"
+  ],
+  "events": [
+    "notice.group_increase"
+  ],
+  "permissions": [
+    "message.send",
+    "group.read"
+  ],
+  "minPanelVersion": "0.1.0",
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "template": {
+        "type": "string",
+        "title": "欢迎语模板",
+        "default": "欢迎 {user_id} 加入本群！请先阅读群公告。",
+        "description": "支持 {user_id} 和 {group_id} 变量"
+      },
+      "groups": {
+        "type": "string",
+        "title": "仅生效群号（逗号分隔，留空为全部群）",
+        "default": ""
+      },
+      "delaySec": {
+        "type": "integer",
+        "title": "延迟发送（秒）",
+        "default": 2,
+        "minimum": 0,
+        "maximum": 60
+      }
+    }
+  }
+}

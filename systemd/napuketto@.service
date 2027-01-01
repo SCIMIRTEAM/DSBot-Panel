@@ -1,0 +1,27 @@
+[Unit]
+Description=Napuketto account %i
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/napuketto/accounts/%i.toml
+StartLimitIntervalSec=3600
+StartLimitBurst=3
+
+[Service]
+User=napuketto
+Group=napuketto
+WorkingDirectory=/opt/napuketto
+EnvironmentFile=/etc/napuketto/qq.env
+Environment=NAPUKETTO_LINUX_STUB=/opt/napuketto/stub/libnapuketto_stub.so
+LoadCredential=napuketto.toml:/etc/napuketto/accounts/%i.toml
+ExecStart=/usr/local/lib/napuketto/run %i
+Restart=on-failure
+RestartSec=60
+RestartPreventExitStatus=78
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

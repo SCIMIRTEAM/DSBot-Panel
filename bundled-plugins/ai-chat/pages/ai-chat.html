@@ -1,0 +1,449 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI 对话</title>
+<style>
+:root{color-scheme:dark;--bg:#111315;--sidebar:#15181b;--card:#1a1e22;--border:#2a2f35;--text:#e8ecef;--muted:#8b949e;--accent:#10b981;--warn:#eab308;--danger:#f43f5e}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.6 system-ui,sans-serif;overflow-wrap:anywhere}
+main{max-width:1180px;margin:auto;padding:22px}
+header,.row,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{justify-content:space-between;margin-bottom:16px}
+h1,h2,p{margin:0}
+h1{font-size:23px;letter-spacing:.04em}
+h2{font-size:16px}
+nav{background:var(--sidebar);border:1px solid var(--border);border-radius:12px;padding:6px;gap:4px}
+button,input,textarea,select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:9px 12px;max-width:100%}
+button{cursor:pointer;background:var(--sidebar);font-weight:500}
+button:hover,:focus-visible{outline:1px solid var(--accent)}
+button:disabled{opacity:.45;cursor:default}
+nav button{background:transparent;border-color:transparent;color:#adb8c0;flex:auto}
+nav .active,.tag{color:#56dfb3;background:#12382e}
+.primary{color:#07291f;background:var(--accent);font-weight:700}
+.danger,.error{color:var(--danger)}
+.warn,.skipped{color:var(--warn)}
+section{background:var(--card);border-radius:14px;padding:20px;border:1px solid var(--border)}
+#view,section,.grid,.pair{display:grid;gap:16px;align-content:start}
+#view{margin-top:16px}
+.grid,.pair{grid-template-columns:repeat(2,minmax(0,1fr))}
+label{display:grid;gap:6px;color:#bfccd3;align-content:start}
+input,textarea,select{width:100%;color:var(--text)}
+textarea{resize:vertical;min-height:112px}
+input[type=checkbox]{width:19px;height:19px;accent-color:var(--accent)}
+p,small{color:var(--muted)}
+.tag{border-radius:20px;padding:3px 10px;font-size:13px}
+article{border-top:1px solid var(--border);padding-top:14px;display:grid;gap:10px}
+.bubble{width:fit-content;max-width:95%;padding:9px 13px;margin:8px 0;background:#123c32;border-radius:12px 12px 12px 3px;overflow-wrap:anywhere}
+.bubble.unsent{background:var(--border);color:var(--muted)}
+pre{font:inherit;white-space:pre-wrap;margin:0}
+#status{color:#56dfb3}
+#status.error{color:var(--danger)}
+@media(max-width:800px){.pair{grid-template-columns:1fr}}
+@media(max-width:600px){main{padding:10px}section{padding:14px}.grid{grid-template-columns:1fr}button{padding:9px}nav button{flex:1 0 44%}}
+</style>
+<main>
+<header><h1>AI 对话</h1><span id="status" role="status">正在连接面板…</span></header>
+<nav aria-label="功能"></nav>
+<div id="view"></div>
+</main>
+<script>
+'use strict'
+const view=document.querySelector('#view'), statusLine=document.querySelector('#status')
+const tabs=['API 与模型','人设与防风控','私聊与群聊','知识库','决策日志与记忆','在线测试']
+const modes={all:'全部交给 AI 判断',mention_or_prob:'@ 必回 + 抽样判断',mention_only:'仅 @ 或叫名回复'}
+const scenes={private:'私聊',group:'群聊'}, states={replied:'已回复',skipped:'已跳过',error:'错误'}
+const pending=new Map()
+let port,seq=0,config,tab=0
+function notice(text,error=false){
+  statusLine.textContent=text
+  statusLine.className=error?'error':''
+}
+function query(action,params={}){
+  return new Promise((resolve,reject)=>{
+    const id=String(++seq)
+    const timer=setTimeout(()=>{pending.delete(id);reject(Error('面板响应超时'))},7000)
+    pending.set(id,data=>{
+      clearTimeout(timer)
+      if(data.ok)resolve(data.result)
+      else reject(Error(data.error||'查询失败'))
+    })
+    port.postMessage({type:'query',id,action,params})
+  })
+}
+async function poll(action,job){
+  for(;;){
+    await new Promise(done=>setTimeout(done,650))
+    const data=await query(action,{jobId:job.jobId})
+    if(data.status==='done')return data.result
+    if(data.status==='error')throw Error(data.error)
+  }
+}
+function el(parent,tag,text='',cls=''){
+  const node=document.createElement(tag)
+  node.className=cls
+  node.textContent=text
+  parent.append(node)
+  return node
+}
+const row=p=>el(p,'div','','row'), grid=p=>el(p,'div','','grid')
+function card(title,parent=view){
+  const box=el(parent,'section')
+  el(box,'h2',title)
+  return box
+}
+function button(p,label,fn,cls=''){
+  const b=el(p,'button',label,cls)
+  b.addEventListener('click',async()=>{
+    b.disabled=true
+    try{await fn()}catch(e){notice(e.message,true)}
+    finally{b.disabled=false}
+  })
+  return b
+}
+function field(p,obj,key,title,type='text',hint=''){
+  const label=el(p,'label',title)
+  const choice=typeof type==='object'
+  const input=el(label,choice?'select':type==='area'?'textarea':'input')
+  if(choice){
+    for(const [v,t] of Object.entries(type))input.add(new Option(t,v))
+  }else if(type!=='area')input.type=type
+  if(type==='checkbox'){
+    label.className='row'
+    input.checked=!!obj[key]
+  }else{
+    input.placeholder=hint
+    input.value=Array.isArray(obj[key])?obj[key].join(', '):obj[key]??''
+    if(type==='number')input.step='any'
+    if(type==='password')input.autocomplete='new-password'
+  }
+  input.addEventListener('input',()=>{
+    const v=input.value
+    if(type==='checkbox')obj[key]=input.checked
+    else if(Array.isArray(obj[key]))obj[key]=v.split(/[,，\n]/).map(s=>s.trim()).filter(Boolean)
+    else if(type==='number')obj[key]=v===''?null:Number(v)
+    else if(choice && v==='')obj[key]=null
+    else if(choice && key==='enabled')obj[key]=v==='true'
+    else obj[key]=v
+  })
+  return input
+}
+function numbers(p,obj,labels){
+  const g=grid(p)
+  for(const [k,t] of Object.entries(labels))field(g,obj,k,t,'number')
+}
+function model(box,obj,provider=false){
+  field(box,obj,'enabled','启用','checkbox')
+  const g=grid(box)
+  if(provider)field(g,obj,'name','提供商名称')
+  field(g,obj,'baseUrl','接口地址（Base URL）')
+  field(g,obj,'model','模型名')
+  field(g,obj,'timeoutSec','超时（秒）','number')
+  if(provider)field(box,obj,'supportsImages','支持图片','checkbox')
+  if(obj.topK!=null)field(g,obj,'topK','命中片段数','number')
+  const key=field(box,obj,'apiKey','API 密钥 · '+(obj.apiKeyMasked||'未设置'),'password','留空保留原密钥')
+  const clear=button(row(box),obj.clearApiKey?'撤销清除':'清除密钥',()=>{
+    obj.clearApiKey=!obj.clearApiKey
+    key.value=obj.apiKey=''
+    clear.textContent=obj.clearApiKey?'撤销清除':'清除密钥'
+  },'danger')
+  key.addEventListener('input',()=>{obj.clearApiKey=false;clear.textContent='清除密钥'})
+}
+function models(){
+  const list=config.providers, head=card('主模型 · 按优先级调用')
+  el(head,'p','首选接口出错时依次尝试备用接口。修改地址请重新填写或清除密钥。')
+  button(row(head),'＋ 添加提供商',()=>{
+    list.push({id:crypto.getRandomValues(new Uint32Array(4)).join('-'),name:'',baseUrl:'',model:'',timeoutSec:25,enabled:true})
+    render()
+  })
+  list.forEach((obj,i)=>{
+    const box=card((i+1)+' · '+(obj.name||'新提供商')), bar=row(box)
+    function move(step){list.splice(i+step,0,list.splice(i,1)[0]);render()}
+    button(bar,'上移',()=>move(-1)).disabled=!i
+    button(bar,'下移',()=>move(1)).disabled=i===list.length-1
+    button(bar,'删除',()=>{list.splice(i,1);render()},'danger')
+    model(box,obj,true)
+  })
+  const pair=el(view,'div','','pair')
+  model(card('判断模型 · 可选',pair),config.judge)
+  model(card('向量模型 · 可选',pair),config.embeddings)
+}
+function imageSettings(){
+  const box=card('图片识别')
+  field(box,config,'imageEnabled','图片识别','checkbox')
+  numbers(box,config,{imageMaxCount:'每批最多识别图片数（1–10）',imageMaxKB:'单张图片最大大小（KB）'})
+  el(box,'p','图片会自动缩小并压缩，只发送给勾选了「支持图片」的提供商。聊天记忆只保存 [图片] 标记，表情包不会发送识别。')
+}
+function persona(){
+  imageSettings()
+  const box=card('全局人设')
+  field(box,config,'systemPrompt','系统提示词','area')
+  field(box,config,'botNames','机器人名称与别名（逗号分隔）')
+  numbers(card('回复与防风控'),config,{temperature:'温度（0–2）',maxReplyLength:'每条消息最大字数',delayMinSec:'首条最短延迟（秒）',delayMaxSec:'首条最长延迟（秒）',spamWindowSec:'刷屏窗口（秒）',spamMaxMsgs:'窗口内最多消息数',fallbackPromptTokens:'输入 token 超过此值视为被注入隐藏提示词，改用下一个提供商（0 关闭）'})
+}
+const rates={cooldownSec:'冷却时间（秒）',maxPerMinute:'每分钟回复上限'}
+const debounceRates={debounceSec:'合并连续消息：等待静默秒数（0 关闭）',debounceMaxSec:'合并连续消息：最长等待秒数'}
+function settings(){
+  const pair=el(view,'div','','pair')
+  for(const [k,t] of Object.entries(scenes)){
+    const box=card(t+'设置',pair), obj=config[k]
+    field(box,obj,'enabled','启用'+t,'checkbox')
+    numbers(box,obj,rates)
+    numbers(box,obj,debounceRates)
+    el(box,'p','同一用户连续发消息会合并成一次回复；正在生成或分段发送时收到新消息，会取消未发送的旧回复。')
+    field(box,obj,'splitEnabled','允许分段发送','checkbox')
+    numbers(box,obj,{maxSegments:'最多条数（1–10）',typingMsPerChar:'每字耗时（毫秒）',typingJitterMs:'随机增加上限（毫秒）',segmentDelayMinSec:'段间最短延迟（秒）',segmentDelayMaxSec:'段间最长延迟（秒）'})
+    el(box,'p','每条单独计入分钟上限。关闭分段后合为一条，超出字数会截断。')
+    const label=k==='private'?'QQ 号':'群号'
+    field(box,obj,'allowList','白名单（'+label+'，逗号分隔，留空不限）')
+    field(box,obj,'denyList','黑名单（'+label+'，逗号分隔）')
+    if(k==='group'){
+      field(box,obj,'defaultTriggerMode','触发模式',modes)
+      numbers(box,obj,{sampleProbability:'抽样概率（0–1）',sharedMemoryLimit:'共用记忆条数',senderMemoryLimit:'发言人记忆条数'})
+    }else numbers(box,obj,{memoryLimit:'记忆条数'})
+    field(box,obj,'extraPrompt','额外提示词','area')
+  }
+  const box=card('分群独立设置'), overrides=config.group.perGroupOverrides
+  const picker=el(box,'select'), draft={}
+  picker.add(new Option('选择群聊或手动输入群号',''))
+  const input=field(box,draft,'id','群号')
+  picker.onchange=()=>{input.value=picker.value}
+  const bar=row(box)
+  button(bar,'拉取群列表',async()=>{
+    const job=await query('get_groups')
+    const groups=await poll('get_groups_poll',job)
+    while(groups.length && groups.length%200===0){
+      const page=await query('get_groups_poll',{...job,offset:groups.length})
+      groups.push(...page.result)
+      if(!page.more)break
+    }
+    picker.length=1
+    groups.forEach(g=>picker.add(new Option(g.name+' · '+g.id+'（账号 '+g.qq+'）',g.id)))
+    notice(groups.length?'已加载 '+groups.length+' 个群':'暂无群列表，可手动输入')
+  })
+  button(bar,'添加群',()=>{
+    const id=input.value.trim()
+    if(!/^\d{1,16}$/.test(id))throw Error('请输入有效群号')
+    if(!overrides[id])overrides[id]={}
+    render()
+  })
+  for(const [id,obj] of Object.entries(overrides)){
+    const part=el(box,'article')
+    el(part,'h2','群 '+id+' · 留空继承默认值')
+    field(part,obj,'enabled','启用状态',{'':'继承',true:'开启',false:'关闭'})
+    field(part,obj,'triggerMode','触发模式',{'':'继承',...modes})
+    numbers(part,obj,{sampleProbability:'抽样概率（0–1）',...rates})
+    field(part,obj,'extraPrompt','本群额外提示词','area')
+    button(row(part),'移除设置',()=>{delete overrides[id];render()},'danger')
+  }
+}
+const date=t=>new Date(t*1000).toLocaleString('zh-CN')
+async function knowledge(){
+  const box=card('知识库'), {docs,enabled}=await query('kb_list')
+  if(!box.isConnected)return
+  const ready=docs.reduce((n,d)=>n+d.ready,0), total=docs.reduce((n,d)=>n+d.chunks,0)
+  const bar=row(box)
+  el(bar,'span',enabled&&total&&ready===total?'向量语义检索':'BM25 关键词','tag')
+  el(bar,'small','向量索引 '+ready+' / '+total)
+  async function rebuild(job){
+    notice('正在构建向量索引…')
+    await poll('kb_reindex_status',job)
+    notice('索引已更新')
+    if(box.isConnected)render()
+  }
+  button(bar,'重建向量索引',async()=>rebuild(await query('kb_reindex_start'))).disabled=!enabled
+  button(bar,'刷新',render)
+  const editor=card('新增或编辑文档'), draft={}
+  const title=field(editor,draft,'title','标题'), content=field(editor,draft,'content','文档正文','area')
+  const file=el(editor,'input')
+  file.type='file'
+  file.accept='.txt,.md'
+  file.onchange=()=>{
+    const f=file.files[0]
+    if(!f)return
+    if(f.size>180000)return notice('文件超过 180 KB，请分篇上传',true)
+    const reader=new FileReader()
+    reader.onload=()=>{
+      title.value=draft.title=f.name
+      content.value=draft.content=reader.result
+      delete draft.id
+    }
+    reader.onerror=()=>notice('读取失败',true)
+    reader.readAsText(f)
+  }
+  const actions=row(editor)
+  button(actions,'保存文档',async()=>{
+    if(!draft.title?.trim()||!draft.content?.trim())throw Error('请填写标题和正文')
+    if(new Blob([JSON.stringify(draft)]).size>180000)throw Error('文档过长，请分篇保存')
+    const result=await query('kb_save',draft)
+    draft.id=result.id
+    notice(result.deferred?'文档已保存，队列繁忙，请稍后手动重建索引':'已保存',!!result.deferred)
+    if(result.jobId)await rebuild(result)
+    else render()
+  },'primary')
+  button(actions,'新建',render)
+  for(const doc of docs){
+    const item=el(box,'article')
+    el(item,'strong',doc.title)
+    el(item,'small',doc.chunks+' 块 · 已索引 '+doc.ready+' 块 · '+date(doc.updated_at))
+    const line=row(item)
+    button(line,'编辑',async()=>{
+      Object.assign(draft,await query('kb_get',{id:doc.id}))
+      title.value=draft.title
+      content.value=draft.content
+      title.focus()
+    })
+    confirmButton(line,'删除',async()=>{await query('kb_delete',{id:doc.id});render()})
+  }
+}
+function confirmButton(parent,label,fn){
+  const b=button(parent,label,async()=>{
+    if(b.textContent!==label)return fn()
+    b.textContent='确认'+label+'？'
+    setTimeout(()=>{b.textContent=label},4000)
+  },'danger')
+}
+async function logs(){
+  const memory=card('对话记忆'), summary=el(memory,'p'), bar=row(memory)
+  const box=card('最近决策'), filters={scene:'',action:'',offset:0}, g=grid(box)
+  field(g,filters,'scene','场景',{'':'全部',...scenes})
+  field(g,filters,'action','结果',{'':'全部',...states})
+  const controls=row(box), list=el(box,'div')
+  for(const [scope,name] of Object.entries({all:'全部',...scenes})){
+    confirmButton(bar,'清空'+name,async()=>{await query('clear_memory',{scope});await load(0)})
+  }
+  button(controls,'刷新 / 筛选',()=>load(0),'primary')
+  const offsets=[0]
+  const prev=button(controls,'上一页',()=>load(offsets[offsets.length-2]))
+  let nextOffset=0
+  const next=button(controls,'下一页',()=>load(nextOffset))
+  async function load(offset){
+    filters.offset=offset
+    const data=await query('logs',filters)
+    summary.textContent='私聊 '+(data.stats.private||0)+' 条　群聊 '+(data.stats.group||0)+' 条'
+    prev.disabled=!offset
+    if(!offset)offsets.length=1
+    else if(offsets[offsets.length-2]===offset)offsets.pop()
+    else offsets.push(offset)
+    nextOffset=offset+data.logs.length
+    next.disabled=!data.more
+    list.textContent=data.logs.length?'':'暂无决策记录'
+    for(const d of data.logs){
+      const item=el(list,'article'), head=row(item)
+      el(head,'span',states[d.action],'tag '+d.action)
+      el(head,'strong',d.sender_name+' · '+scenes[d.scene]+' '+d.target_id)
+      el(head,'small',date(d.created_at))
+      if(d.image_count)el(head,'span','图片 '+d.image_count+' 张','tag')
+      el(item,'div',d.message_preview)
+      if(d.segments?.length){
+        d.segments.forEach((part,i)=>el(item,'pre',(i+1)+' · '+(part.sent?'已发送':'未发送')+'\n'+part.text,part.sent?'bubble':'bubble unsent'))
+      }else if(d.reply_preview)el(item,'pre',d.reply_preview)
+      el(item,'p',[d.reason,d.provider,d.latency_ms+' 毫秒'].filter(Boolean).join(' · '))
+    }
+  }
+  await load(0)
+}
+function testChat(){
+  const box=card('在线测试'), draft={scene:'private',sender:'访客',message:''}
+  el(box,'p','使用已保存的模型与人设，不发送到 QQ，不写入记忆。测试跳过场景开关、抽样和限流。')
+  const scene=field(box,draft,'scene','场景',scenes)
+  field(box,draft,'sender','模拟发言人')
+  const group=el(box,'div')
+  field(group,draft,'groupId','群号（可选，应用分群提示词）')
+  field(group,draft,'mention','模拟 @机器人','checkbox')
+  scene.onchange=()=>{group.hidden=scene.value!=='group'}
+  scene.onchange()
+  field(box,draft,'message','消息内容','area')
+  let attached=[], loading=null
+  const input=el(el(box,'label','附加图片'),'input')
+  input.type='file';input.accept='image/png,image/jpeg,image/gif,image/webp,image/bmp';input.multiple=true
+  const previews=row(box)
+  async function compressFile(file){
+    if(file.size>(config.imageMaxKB||10240)*1024)throw Error('图片超过最大大小限制')
+    const source=await new Promise((resolve,reject)=>{const f=new FileReader();f.onload=()=>resolve(f.result);f.onerror=()=>reject(Error('读取图片失败'));f.readAsDataURL(file)})
+    const img=new Image()
+    await new Promise((resolve,reject)=>{img.onload=resolve;img.onerror=()=>reject(Error('无法读取这张图片'));img.src=source})
+    const scale=Math.min(1,1280/Math.max(img.naturalWidth,img.naturalHeight))
+    const canvas=document.createElement('canvas')
+    canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));canvas.height=Math.max(1,Math.round(img.naturalHeight*scale))
+    const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height)
+    ctx.drawImage(img,0,0,canvas.width,canvas.height)
+    return canvas.toDataURL('image/jpeg',0.85)
+  }
+  input.addEventListener('change',()=>{
+    attached=[];previews.textContent=''
+    loading=(async()=>{
+      const files=Array.from(input.files||[])
+      if(files.length>(config.imageMaxCount||3))throw Error('最多附加 '+(config.imageMaxCount||3)+' 张图片')
+      const result=[]
+      for(const file of files)result.push(await compressFile(file))
+      attached=result
+      for(const data of result){const p=el(previews,'img');p.src=data;p.alt='待测试图片';p.width=120}
+    })()
+    loading.catch(e=>{input.value='';attached=[];notice(e.message,true)})
+  })
+  button(row(box),'移除图片',()=>{input.value='';attached=[];previews.textContent='';loading=null})
+  const bar=row(box), output=el(box,'article')
+  button(bar,'发送测试',async()=>{
+    if(loading)await loading.catch(()=>{})
+    if((!draft.message.trim()&&!attached.length)||draft.message.length>8000)throw Error('请输入消息或附加图片')
+    output.textContent='模型处理中…'
+    try{
+      const imageUploads=[]
+      for(const data of attached){
+        const uploadId=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2)+'-'+imageUploads.length
+        for(let i=0,index=0;i<data.length;i+=60000,index++)
+          await query('test_image_upload',{uploadId,index,data:data.slice(i,i+60000)})
+        imageUploads.push(uploadId)
+      }
+      const job=await query('test_chat_start',{...draft,imageUploads,mention:!group.hidden&&!!draft.mention})
+      const r=await poll('test_chat_poll',job)
+      output.textContent=''
+      el(output,'strong',(r.should_reply?'决定回复':'决定跳过')+' · '+r.provider)
+      if(r.imageCount)el(output,'p','图片 '+r.imageCount+' 张，已发送给模型 '+r.imagesSeen+' 张')
+      el(output,'p',r.reason)
+      for(const text of r.messages || [r.reply])if(text)el(output,'pre',text,'bubble')
+      el(output,'h2','命中知识库 · '+r.hits.length)
+      r.hits.forEach(h=>el(output,'pre',h.title+'\n'+h.content))
+    }catch(e){output.textContent=e.message;throw e}
+  },'primary')
+}
+async function render(){
+  view.textContent=''
+  document.querySelectorAll('nav button').forEach((b,i)=>b.classList.toggle('active',i===tab))
+  if(tab<3){
+    const panels=[models,persona,settings]
+    panels[tab]()
+    button(row(view),'保存全部设置',async()=>{
+      for(const [key,name] of Object.entries(scenes)){
+        const opts=config[key]
+        if(!Number.isInteger(opts.maxSegments)||opts.maxSegments<1||opts.maxSegments>10)throw Error(name+'最多条数应为 1 至 10 的整数')
+        if(opts.segmentDelayMinSec>opts.segmentDelayMaxSec)throw Error(name+'段间最短延迟不能超过最长延迟')
+      }
+      if(!Number.isInteger(config.imageMaxCount)||config.imageMaxCount<1||config.imageMaxCount>10)throw Error('每批最多识别图片数应为 1 至 10 的整数')
+      if(!Number.isInteger(config.imageMaxKB)||config.imageMaxKB<1||config.imageMaxKB>20480)throw Error('单张图片最大大小应为 1 至 20480 KB 的整数')
+      if(new Blob([JSON.stringify(config)]).size>100000)throw Error('设置过长')
+      config=await query('save_config',config)
+      notice('设置已保存')
+      render()
+    },'primary')
+  }else await [knowledge,logs,testChat][tab-3]()
+}
+window.addEventListener('message',async e=>{
+  if(port||e.source!==parent||e.data?.type!=='dsbot:init'||!e.ports[0])return
+  port=e.ports[0]
+  port.onmessage=({data})=>{
+    const done=pending.get(data.id)
+    if(done){pending.delete(data.id);done(data)}
+  }
+  new ResizeObserver(()=>port.postMessage({type:'resize',height:document.body.offsetHeight})).observe(document.body)
+  try{
+    config=await query('get_config')
+    tabs.forEach((t,i)=>button(document.querySelector('nav'),t,()=>{tab=i;notice('');return render()}))
+    notice('')
+    await render()
+  }catch(e){notice(e.message,true)}
+})
+window.addEventListener('load',()=>parent.postMessage({type:'dsbot:ready'},'*'))
+</script>
+</html>
