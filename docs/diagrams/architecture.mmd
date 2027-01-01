@@ -1,14 +1,14 @@
 flowchart TD
   subgraph TOP["QQ 接入"]
-    QQ["💬 QQ：私聊与群聊"]
-    N["🐧 Napuketto<br/>每个 QQ 账号一个实例"]
+    QQ["QQ：私聊与群聊"]
+    N["Napuketto<br/>每个 QQ 账号一个实例"]
     QQ <--> N
   end
-  N <-->|"OneBot 11<br/>HTTP + WebSocket"| S["🖥️ DSBot-Panel 服务端<br/>Node.js"]
-  S <-->|"网页管理"| A["👤 管理员浏览器<br/>电脑或手机"]
-  S <-->|"IPC · Unix Socket"| JS["🟨 JavaScript 插件"]
-  S <-->|"IPC · Unix Socket"| PY["🟦 Python 插件"]
-  PY -.->|"网络权限"| AI["🤖 AI 模型接口"]
+  N <-->|"OneBot 11<br/>HTTP + WebSocket"| S["DSBot-Panel 服务端<br/>Node.js"]
+  S <-->|"网页管理"| A["管理员浏览器<br/>电脑或手机"]
+  S <-->|"IPC · Unix Socket"| JS["JavaScript 插件"]
+  S <-->|"IPC · Unix Socket"| PY["Python 插件"]
+  PY -.->|"网络权限"| AI["AI 模型接口"]
   class QQ,N ext
   class S core
   class A admin
