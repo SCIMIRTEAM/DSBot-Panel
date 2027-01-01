@@ -1,0 +1,25 @@
+flowchart TB
+  A["💬 收到文字或图片"] --> F{"满足开关、名单和触发条件？"}
+  F -->|"否"| X["不回复"]
+  F -->|"是"| M["① 合并同一用户的连续消息"]
+  M --> K["② 检索知识库（关键词或向量）<br/>读取人设与对话记忆"]
+  K --> J["③ 🤖 AI 判断是否回复<br/>可使用单独的判断模型"]
+  J -->|"不回复"| X2["不回复"]
+  J -->|"回复"| L["④ LLM 生成符合人设的回复<br/>主模型失败时可切换备用模型"]
+  L --> S["⑤ ✂️ 由 AI 决定拆成几条消息"]
+  S --> T["⑥ 📤 按打字间隔逐条发送到 QQ"]
+
+  class A ext
+  class F decision
+  class M,K,S panel
+  class J,L plugin
+  class T core
+  class X,X2 stop
+
+  classDef ext fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e,stroke-width:1.5px
+  classDef core fill:#0f766e,stroke:#115e59,color:#ffffff,stroke-width:1.5px
+  classDef panel fill:#ccfbf1,stroke:#0d9488,color:#134e4a,stroke-width:1.5px
+  classDef plugin fill:#ede9fe,stroke:#7c3aed,color:#4c1d95,stroke-width:1.5px
+  classDef decision fill:#fef3c7,stroke:#d97706,color:#78350f,stroke-width:1.5px
+  classDef stop fill:#fee2e2,stroke:#e11d48,color:#881337,stroke-width:1.2px
+  classDef admin fill:#e0e7ff,stroke:#4f46e5,color:#312e81,stroke-width:1.5px

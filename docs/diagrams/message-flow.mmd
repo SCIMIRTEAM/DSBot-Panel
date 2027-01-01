@@ -1,0 +1,22 @@
+sequenceDiagram
+  autonumber
+  participant Q as QQ 用户
+  participant N as Napuketto
+  participant S as DSBot-Panel
+  participant P as 插件进程
+  Q->>N: 发送私聊或群聊消息
+  N->>S: 通过 OneBot 11 转发消息
+  Note over S: 生成标准事件<br/>消息段 segments + 引用消息 reply
+  S->>P: IPC 分发给该 QQ 账号已启用、且订阅此事件的插件
+  alt 插件需要回复
+    P->>S: 通过 IPC 请求发送回复
+    Note over S: 检查权限和账号授权，再检查限流
+    alt 未超过限流
+      S->>N: 发送消息
+      N->>Q: 收到回复
+    else 超过限流
+      S-->>P: 拒绝发送（429）
+    end
+  else 插件不需要回复
+    Note over P: 结束，不发送消息
+  end
