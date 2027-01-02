@@ -60,7 +60,10 @@ install -m0644 systemd/*.service /etc/systemd/system/
 visudo -cf sudoers/dsbot-panel
 install -m0440 sudoers/dsbot-panel /etc/sudoers.d/dsbot-panel
 visudo -cf /etc/sudoers.d/dsbot-panel
+saved_plugin_mirrors=""
+if [[ -f /etc/dsbot-panel/panel.env ]]; then saved_plugin_mirrors=$(grep '^DSBOT_PLUGIN_GITHUB_MIRRORS=' /etc/dsbot-panel/panel.env | tail -n 1 || true); fi
 printf 'DSBOT_PORT=%s\nDSBOT_BIND=%s\n' "$port" "$bind" > /etc/dsbot-panel/panel.env
+if [[ -n $saved_plugin_mirrors ]]; then printf '%s\n' "$saved_plugin_mirrors" >> /etc/dsbot-panel/panel.env; fi
 if [[ ! -e $data/admin.json ]]; then
   "$node" --input-type=module -e "
     import { randomBytes } from 'node:crypto'

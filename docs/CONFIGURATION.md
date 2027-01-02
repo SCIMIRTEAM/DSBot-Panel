@@ -26,6 +26,7 @@ Environment=DSBOT_SECURE_COOKIE=1
 | `DSBOT_DATA_DIR` | `/var/lib/dsbot-panel` | 面板数据目录 |
 | `DSBOT_NAPUKETTO_DATA_DIR` | `/var/lib/napuketto` | Napuketto 数据目录 |
 | `DSBOT_SECURE_COOKIE` | 未设置 | 设为 `1` 时 Cookie 仅通过 HTTPS 发送 |
+| `DSBOT_PLUGIN_GITHUB_MIRRORS` | `gh-proxy.com,ghproxy.net` | GitHub 插件下载的加速镜像，见[插件安装与市场](PLUGIN-INSTALL.md) |
 
 使用步骤：
 1. 在「账号」中添加 QQ 号，启动后扫码登录。

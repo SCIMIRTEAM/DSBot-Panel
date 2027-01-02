@@ -259,3 +259,130 @@ test('remote checksum, DNS filtering, redirect restrictions and GitHub fallback'
   address = '169.254.169.254'
   await assert.rejects(testMarketUrl(marketUrl), /地址/)
 })
+
+
+test('plugin install accepts only known GitHub mirror URLs', () => {
+  const ok = [
+    ['https://gh-proxy.com/https://github.com/example/demo', undefined],
+    ['https://ghproxy.net/https://github.com/example/demo/', undefined],
+    ['https://gh-proxy.com/https://github.com/example/demo/tree/dev', 'dev'],
+    ['https://gh-proxy.com/https://github.com/example/demo/archive/refs/heads/main.zip', 'refs/heads/main'],
+    ['https://ghproxy.net/https://github.com/example/demo/archive/refs/tags/v1.0.zip', 'refs/tags/v1.0'],
+    ['https://ghproxy.net/https://github.com/example/demo/archive/dev.zip', 'dev'],
+    ['https://github.com/example/demo/zipball/dev', 'dev'],
+    ['https://cdn.jsdelivr.net/gh/example/demo', undefined],
+    ['https://cdn.jsdelivr.net/gh/example/demo@v1.2.3/manifest.json', 'v1.2.3'],
+    ['https://cdn.jsdelivr.net/gh/example/demo/', undefined],
+  ]
+  for (const [url, ref] of ok)
+    assert.deepEqual(parseGitHubUrl(url), { owner: 'example', repo: 'demo', ref }, url)
+  for (const url of [
+    'http://gh-proxy.com/https://github.com/example/demo',
+    'https://gh-proxy.com.evil.com/https://github.com/example/demo',
+    'https://evil.com/https://github.com/example/demo',
+    'https://gh-proxy.com:443/https://github.com/example/demo',
+    'https://user@gh-proxy.com/https://github.com/example/demo',
+    'https://gh-proxy.com/https://evil.com/example/demo',
+    'https://gh-proxy.com/https://127.0.0.1/example/demo',
+    'https://gh-proxy.com/http://github.com/example/demo',
+    'https://gh-proxy.com/https://ghproxy.net/https://github.com/example/demo',
+    'https://gh-proxy.com/https://github.com/example/demo/archive/refs/heads/../x.zip',
+    'https://ghproxy.net/https://github.com/example/demo?x=1',
+    'https://cdn.jsdelivr.net/npm/example/demo',
+    'https://cdn.jsdelivr.net/gh/example/../demo',
+    'https://cdn.jsdelivr.net/gh/example/demo/../x',
+    'https://cdn.jsdelivr.net/gh/example/demo//x',
+    'https://cdn.jsdelivr.net.evil.com/gh/example/demo',
+  ]) assert.throws(() => parseGitHubUrl(url), /GitHub 地址无效/, url)
+});
+
+test('GitHub plugin download falls back through configured mirrors', async t => {
+  const https = (await import('node:https')).default
+  const dns = (await import('node:dns/promises')).default
+  const { inspectGitHub, githubRoutes, inspectZipBuffer } = await import('../server/plugin-installer.js')
+  const previous = process.env.DSBOT_PLUGIN_GITHUB_MIRRORS
+  delete process.env.DSBOT_PLUGIN_GITHUB_MIRRORS
+  t.after(() => {
+    if (previous === undefined) delete process.env.DSBOT_PLUGIN_GITHUB_MIRRORS
+    else process.env.DSBOT_PLUGIN_GITHUB_MIRRORS = previous
+  })
+  const prefix = 'demo-main/'
+  const archive = zip([
+    [prefix],
+    [prefix + 'manifest.json', JSON.stringify(fixtureManifest)],
+    [prefix + fixtureManifest.entry, 'code', 8],
+    [prefix + 'pages/stats.html', '<style></style>'],
+  ])
+  assert.equal(inspectZipBuffer(archive).manifest.id, fixtureManifest.id)
+  const direct = 'https://codeload.github.com/SCIMIRTEAM/demo/zip/refs/heads/main'
+  const first = 'https://gh-proxy.com/' + direct
+  const second = 'https://ghproxy.net/' + direct
+  const secondArchive = 'https://ghproxy.net/https://github.com/SCIMIRTEAM/demo/archive/refs/heads/main.zip'
+  let calls = [], behavior = {}
+  t.mock.method(dns, 'lookup', async () => [{ address: '8.8.8.8', family: 4 }])
+  t.mock.method(https, 'get', (url, options, respond) => {
+    calls.push(url.href)
+    const req = new Readable({ read() {} })
+    options.lookup(url.hostname, { all: true }, err => {
+      if (err) return req.emit('error', err)
+      const b = behavior[url.href] ?? 502
+      if (b === 'error') return req.emit('error', Error('connection failed'))
+      if (typeof b === 'object' && b.redirect) {
+        respond(Object.assign(Readable.from([]), { statusCode: 302, headers: { location: b.redirect } }))
+      } else {
+        const bytes = b === 200 ? archive : b === 'html' ? Buffer.from('<html>error</html>') : Buffer.alloc(0)
+        respond(Object.assign(Readable.from([bytes]), {
+          statusCode: b === 'html' ? 200 : b, headers: {},
+        }))
+      }
+    })
+    return req
+  })
+  const repo = 'https://github.com/SCIMIRTEAM/demo'
+
+  assert.deepEqual(githubRoutes(), ['direct', 'gh-proxy.com', 'ghproxy.net'])
+  behavior = { [direct]: 200 }
+  assert.equal((await inspectGitHub(repo)).manifest.id, fixtureManifest.id)
+  assert.deepEqual(calls, [direct])
+
+  calls = []
+  behavior = { [direct]: 'error', [first]: 200 }
+  assert.equal((await inspectGitHub('https://gh-proxy.com/' + repo)).manifest.id, fixtureManifest.id)
+  assert.deepEqual(calls, [direct, first])
+
+  calls = []
+  behavior = { [direct]: 'html', [first]: 502, [second]: 200 }
+  await inspectGitHub(repo)
+  assert.deepEqual(calls, [direct, first, second])
+
+  calls = []
+  behavior = { [second]: 403, [secondArchive]: 200 }
+  await inspectGitHub('https://cdn.jsdelivr.net/gh/SCIMIRTEAM/demo')
+  assert.deepEqual(calls, [direct, first, second, secondArchive])
+
+  calls = []
+  behavior = {
+    [direct]: { redirect: 'https://evil.example/plugin.zip' },
+    [first]: { redirect: 'https://gh-proxy.com.evil.example/plugin.zip' },
+    [second]: { redirect: 'https://127.0.0.1/plugin.zip' },
+  }
+  await assert.rejects(inspectGitHub(repo))
+  assert.deepEqual(calls, [direct, first, second, secondArchive])
+
+  calls = []
+  process.env.DSBOT_PLUGIN_GITHUB_MIRRORS = 'none'
+  await assert.rejects(inspectGitHub(repo))
+  assert.deepEqual(calls, [direct])
+
+  calls = []
+  process.env.DSBOT_PLUGIN_GITHUB_MIRRORS = 'gh-proxy.com,direct'
+  behavior = { [first]: 200, [direct]: 200 }
+  await inspectGitHub(repo)
+  assert.deepEqual(calls, [first])
+
+  assert.deepEqual(githubRoutes('https://ghproxy.net/'), ['direct', 'ghproxy.net'])
+  process.env.DSBOT_PLUGIN_GITHUB_MIRRORS = 'evil.example'
+  calls = []
+  await assert.rejects(inspectGitHub(repo), /配置无效/)
+  assert.deepEqual(calls, [])
+})

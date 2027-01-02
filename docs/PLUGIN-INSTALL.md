@@ -24,6 +24,34 @@ DSBot-Panel 默认不安装任何插件，也不随面板分发插件源码。�
 
 仓库根目录必须包含 `manifest.json`。安装后可在插件设置中选择允许使用该插件的 QQ 账号。
 
+### 国内镜像加速
+
+面板下载插件时依次尝试以下地址，前一个失败后自动换下一个：
+
+1. GitHub 直连：`https://codeload.github.com/owner/repo/zip/...`
+2. `https://gh-proxy.com/` 加上述 codeload 地址
+3. `https://ghproxy.net/` 加上述 codeload 地址。ghproxy.net 目前不支持 codeload 地址，因此如果这一步失败，面板会再通过 ghproxy.net 下载同一个仓库的 `github.com/owner/repo/archive/....zip`
+
+以下地址也可以直接填入「GitHub 地址」，面板会从中识别出仓库和版本：
+
+- `https://gh-proxy.com/https://github.com/owner/repo`
+- `https://ghproxy.net/https://github.com/owner/repo`
+- 上述镜像前缀加 ZIP 地址，例如 `https://gh-proxy.com/https://github.com/owner/repo/archive/refs/heads/main.zip`
+- `https://cdn.jsdelivr.net/gh/owner/repo` 或 `https://cdn.jsdelivr.net/gh/owner/repo@version/manifest.json`
+
+除 GitHub 原有域名外，面板只允许 gh-proxy.com、ghproxy.net 和 cdn.jsdelivr.net，重定向也受同样限制。镜像由第三方提供，安装前请检查插件内容和权限。
+
+配置方式：在 `/etc/dsbot-panel/panel.env` 中设置 `DSBOT_PLUGIN_GITHUB_MIRRORS`，然后运行 `sudo systemctl restart dsbot-panel`。
+
+| 值 | 下载顺序 |
+| --- | --- |
+| 未设置 | GitHub 直连、gh-proxy.com、ghproxy.net |
+| `ghproxy.net` | GitHub 直连、ghproxy.net |
+| `gh-proxy.com,ghproxy.net,direct` | gh-proxy.com、ghproxy.net、GitHub 直连（国内服务器优先使用镜像） |
+| `none` | 只使用 GitHub 直连 |
+
+填写其他镜像地址会被拒绝。升级面板时会保留此设置。
+
 ## 插件市场
 
 默认没有配置市场源，市场页面为空。管理员可以在「设置」的「插件市场源」中填写自己的 HTTPS JSON 索引地址；清空并保存即可恢复为空市场。旧版本保存的 `builtin` 设置也会显示为空市场。

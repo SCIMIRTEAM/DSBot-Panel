@@ -1278,7 +1278,10 @@ step_panel() {
   install -d -m 0700 -o dsbot-panel -g dsbot-panel "$DATA"
   install -d -m 0700 /etc/napuketto/accounts "$ETC_PANEL"
   copy_panel_files || die "安装面板文件失败。" "请查看日志。"
+  saved_plugin_mirrors=""
+  if [[ -f "$ETC_PANEL/panel.env" ]]; then saved_plugin_mirrors=$(grep '^DSBOT_PLUGIN_GITHUB_MIRRORS=' "$ETC_PANEL/panel.env" | tail -n 1 || true); fi
   printf 'DSBOT_PORT=%s\nDSBOT_BIND=%s\n' "$PANEL_PORT" "$PANEL_BIND" > "$ETC_PANEL/panel.env"
+  if [[ -n $saved_plugin_mirrors ]]; then printf '%s\n' "$saved_plugin_mirrors" >> "$ETC_PANEL/panel.env"; fi
   chmod 0644 "$ETC_PANEL/panel.env"
   if [[ ! -e $DATA/admin.json ]]; then
     umask 077

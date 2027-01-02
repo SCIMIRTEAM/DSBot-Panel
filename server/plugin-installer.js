@@ -93,10 +93,58 @@ export function extractZipSafe(buffer, destDir, options = {}) {
   }
 }
 
+const githubMirrors = new Map([
+  ['gh-proxy.com', 'https://gh-proxy.com/'],
+  ['ghproxy.net', 'https://ghproxy.net/'],
+])
+
+// DSBOT_PLUGIN_GITHUB_MIRRORS: comma-separated known mirror hosts, or none.
+// "direct" may be included to change the position of the direct GitHub download.
+export function githubRoutes(value = process.env.DSBOT_PLUGIN_GITHUB_MIRRORS) {
+  if (value === undefined) return ['direct', ...githubMirrors.keys()]
+  const text = value.trim()
+  if (!text || text === 'none') return ['direct']
+  const routes = []
+  for (const item of text.split(',').map(x => x.trim())) {
+    let name = item === 'direct' ? 'direct' : undefined
+    for (const [host, prefix] of githubMirrors) {
+      if (item === host || item === prefix || item === prefix.slice(0, -1)) name = host
+    }
+    check(name, 'DSBOT_PLUGIN_GITHUB_MIRRORS 配置无效：只支持 gh-proxy.com、ghproxy.net、direct 或 none')
+    if (!routes.includes(name)) routes.push(name)
+  }
+  if (!routes.includes('direct')) routes.unshift('direct')
+  return routes
+}
+
 export function parseGitHubUrl(url) {
-  const match = typeof url === 'string' && url.match(/^https:\/\/github\.com\/([a-zA-Z0-9][a-zA-Z0-9-]{0,38})\/([\w.-]{1,100})(?:\/(?:tree|releases\/tag)\/([\w.-]{1,128}))?\/?$/)
-  check(match && match.slice(1).every(x => !x || (!x.includes('..') && x !== '.')), 'GitHub 地址无效')
-  const [, owner, repo, ref] = match
+  check(typeof url === 'string', 'GitHub 地址无效')
+  let inner = url
+  for (const prefix of githubMirrors.values()) {
+    if (url.startsWith(prefix)) {
+      inner = url.slice(prefix.length)
+      break
+    }
+  }
+  const valid = x => !x || (!x.includes('..') && x !== '.')
+  const jsd = inner === url && url.match(/^https:\/\/cdn\.jsdelivr\.net\/gh\/([a-zA-Z0-9][a-zA-Z0-9-]{0,38})\/([\w.-]{1,100})(?:@([\w.-]{1,128}))?(?:\/(.*))?$/)
+  if (jsd) {
+    const [, owner, repo, ref, rest] = jsd
+    const parts = rest === undefined || rest === '' ? [] : rest.replace(/\/$/, '').split('/')
+    check([owner, repo, ref, ...parts].every(valid) &&
+      parts.every(x => /^[\w.-]{1,255}$/.test(x)), 'GitHub 地址无效')
+    return { owner, repo, ref }
+  }
+  const match = inner.match(/^https:\/\/github\.com\/([a-zA-Z0-9][a-zA-Z0-9-]{0,38})\/([\w.-]{1,100})(?:\/(?:tree|releases\/tag)\/([\w.-]{1,128}))?\/?$/)
+  if (match) {
+    check(match.slice(1).every(valid), 'GitHub 地址无效')
+    const [, owner, repo, ref] = match
+    return { owner, repo, ref }
+  }
+  const archive = inner.match(/^https:\/\/github\.com\/([a-zA-Z0-9][a-zA-Z0-9-]{0,38})\/([\w.-]{1,100})\/(?:archive\/(?:refs\/(heads|tags)\/)?([\w.-]{1,128}?)\.zip|zipball(?:\/([\w.-]{1,128}))?)\/?$/)
+  check(archive && archive.slice(1).every(valid), 'GitHub 地址无效')
+  const [, owner, repo, kind, name, zipball] = archive
+  const ref = kind ? 'refs/' + kind + '/' + name : (name || zipball)
   return { owner, repo, ref }
 }
 
@@ -129,7 +177,7 @@ async function download(value, { github = false, index = false, signal = AbortSi
   const limit = index ? MB : 10 * MB
   for (let redirects = 0; redirects <= 3; redirects++) {
     const url = secureUrl(value)
-    if (github) check(['github.com','codeload.github.com','objects.githubusercontent.com'].includes(url.host))
+    if (github) check(['github.com','codeload.github.com','objects.githubusercontent.com','gh-proxy.com','ghproxy.net','cdn.jsdelivr.net'].includes(url.host))
     try {
       const res = await new Promise((resolve, reject) =>
         https.get(url, { agent: false, lookup: safeLookup, signal }, resolve).on('error', reject))
@@ -244,16 +292,47 @@ export function inspectZipBuffer(buffer, filename = 'plugin.zip') {
 export async function inspectGitHub(url) {
   const { owner, repo, ref } = parseGitHubUrl(url)
   const base = 'https://codeload.github.com/' + owner + '/' + repo + '/zip/'
-  const options = { github: true, signal: AbortSignal.timeout(20000) }
-  let branch = ref || 'refs/heads/main', buffer
-  try { buffer = await download(base + branch, options) }
-  catch (err) {
-    if (ref || err.status !== 404) throw err
-    branch = 'refs/heads/master'
-    buffer = await download(base + branch, options)
+  let lastError
+  for (const route of githubRoutes()) {
+    const signal = AbortSignal.timeout(20000)
+    const options = { github: true, signal }
+    const downloadBranch = async branch => {
+      const direct = base + branch
+      const urls = [route === 'direct' ? direct : githubMirrors.get(route) + direct]
+      // ghproxy.net does not proxy codeload.github.com, but serves the equivalent archive URL.
+      if (route === 'ghproxy.net')
+        urls.push(githubMirrors.get(route) + 'https://github.com/' + owner + '/' + repo + '/archive/' + branch + '.zip')
+      let error
+      for (const target of urls) {
+        try {
+          const bytes = await download(target, options)
+          if (bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) fail(502, '下载内容不是 ZIP 文件')
+          return bytes
+        } catch (err) {
+          error = err
+          if (err.status === 413 || signal.aborted) break
+        }
+      }
+      throw error
+    }
+    let branch = ref || 'refs/heads/main', buffer
+    try {
+      try { buffer = await downloadBranch(branch) }
+      catch (err) {
+        if (ref || err.status !== 404) throw err
+        branch = 'refs/heads/master'
+        buffer = await downloadBranch(branch)
+      }
+    } catch (err) {
+      lastError = err
+      if (err.status === 413) throw err
+      continue
+    }
+    return inspect({ type: 'github', url, ref: branch }, root => extractZipSafe(buffer, root))
   }
-  return inspect({ type: 'github', url, ref: branch }, root => extractZipSafe(buffer, root))
+  throw lastError
 }
+
 export async function inspectMarket(id) {
   const { plugins, isBuiltin, marketUrl } = await market()
   const item = plugins.find(p => p.id === id)
