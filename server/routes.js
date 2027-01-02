@@ -11,21 +11,25 @@ import { validateConfig } from './plugin-manifest.js'
 import { listPlugins, pluginStatus, getPlugin, setPluginEnabled, setPluginAccounts, updatePluginConfig,
   restartPlugin, uninstallPlugin, queryPluginPage } from './plugin-manager.js'
 import { validateMarketUrl, testMarketUrl, market, emptyIndex, inspectZipBuffer,
-  inspectGitHub, inspectMarket, commitInstall, permissionsFor } from './plugin-installer.js'
+  inspectGitHub, inspectMarket, commitInstall, installProgress, permissionsFor } from './plugin-installer.js'
 import { streamPlugin, tailPluginLogs, stream } from './logs.js'
 
 const jobs = new Map(),
   cooldown = new Map()
 let writing = false
 const activeJob = () => [...jobs.values()].find((x) => x.status === 'running')
-function upgrade() {
+function upgrade(panel = false) {
   if (activeJob()) fail(409, '正在升级')
-  const job = { jobId: token(), steps: [], status: 'running' }
+  const job = { jobId: token(), steps: [], status: 'running', panel }
   if (jobs.size >= 20) jobs.delete(jobs.keys().next().value)
   jobs.set(job.jobId, job)
-  run(['upgrade-run'], '', (step) => job.steps.push(step)).then(
+  run([panel ? 'panel-upgrade-run' : 'upgrade-run'], '', (step) => job.steps.push(step)).then(
     () => (job.status = 'success'),
-    () => (job.status = 'failed'),
+    (error) => {
+      if (!job.steps.some((x) => x.status === 'failed'))
+        job.steps.push({ step: '升级失败', status: 'failed', detail: error.message })
+      job.status = 'failed'
+    },
   )
   return { jobId: job.jobId }
 }
@@ -76,6 +80,8 @@ export async function routes(req, res, url, b) {
   }
   if (key === 'POST /plugins/install') return commitInstall(b)
   if (key === 'GET /plugins') return (await listPlugins()).map(pluginView)
+  const progress = key.match(/^GET \/plugins\/install-progress\/([a-zA-Z0-9_-]+)$/)
+  if (progress) return installProgress(progress[1])
   const pluginPath = path.match(/^\/plugins\/([a-z0-9][a-z0-9-]{1,39})(\/.*)?$/)
   if (pluginPath) {
     const [, id, action = ''] = pluginPath
@@ -112,8 +118,9 @@ export async function routes(req, res, url, b) {
 
   if (key === 'GET /logs/stream') return stream(req, res, url.searchParams)
   if (key === 'GET /versions')
-    return { ...(await run(['check-stub'])), jobId: activeJob()?.jobId }
+    return { ...(await run(['check-stub'])), jobId: activeJob()?.jobId, panelJob: !!activeJob()?.panel }
   if (key === 'POST /versions/check') return run(['upgrade-check'])
+  if (key === 'POST /versions/panel-check') return run(['panel-upgrade-check'])
   if (key.startsWith('GET /versions/upgrade/'))
     return (
       jobs.get(path.slice('/versions/upgrade/'.length)) ||
@@ -151,7 +158,7 @@ export async function routes(req, res, url, b) {
     )
     return { online: true, groups, friends }
   }
-  if (!a && !['POST /accounts', 'POST /versions/upgrade'].includes(key))
+  if (!a && !['POST /accounts', 'POST /versions/upgrade', 'POST /versions/panel-upgrade'].includes(key))
     fail(404, '账号或接口不存在')
   if (action === 'PATCH') {
     if (Object.keys(b).length !== 1 || typeof b.remark !== 'string')
@@ -212,6 +219,7 @@ export async function routes(req, res, url, b) {
   writing = true
   try {
     if (key === 'POST /versions/upgrade') return upgrade()
+    if (key === 'POST /versions/panel-upgrade') return upgrade(true)
     if (key === 'POST /accounts') {
       const { qq, remark = '', autoStart = false } = b
       if (

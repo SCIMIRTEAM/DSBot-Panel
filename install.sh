@@ -54,6 +54,11 @@ for file in package.json server/*.js public/index.html public/{assets,js,js/page
     install -Dm0644 "$file" "$app/$file"
   fi
 done
+while IFS= read -r -d '' file; do
+  if [[ ! $file -ef $app/$file ]]; then
+    install -Dm0644 "$file" "$app/$file"
+  fi
+done < <(find napuketto/patches napuketto/stub -type f ! -name '*.so' -print0 2>/dev/null || true)
 install -m0755 helper/dsbot-panel-helper /usr/local/libexec/dsbot-panel/helper
 install -m0755 systemd/napuketto-run /usr/local/lib/napuketto/run
 install -m0644 systemd/*.service /etc/systemd/system/
@@ -74,6 +79,12 @@ if [[ ! -e $data/admin.json ]]; then
   (cd "$app"
    sudo -u dsbot-panel "$node" --input-type=module -e "import {setPassword} from './server/auth.js';import {readFileSync} from 'node:fs';setPassword(readFileSync(0,'utf8').trim(),true)" < "$password_file")
   echo "请读取初始密码并及时修改，文件位于 $password_file"
+fi
+if [[ -n $(find "$app/plugins" -mindepth 2 -maxdepth 2 -name manifest.json -print -quit 2>/dev/null) ]]; then
+  echo "正在检查已安装插件的 Python 依赖……"
+  if ! /usr/local/libexec/dsbot-panel/helper plugin-deps-repair; then
+    echo "部分插件的 Python 依赖未能安装，请检查上方输出后重试。" >&2
+  fi
 fi
 systemctl daemon-reload
 systemctl enable dsbot-panel.service

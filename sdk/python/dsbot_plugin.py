@@ -9,6 +9,9 @@ import threading
 import time
 import uuid
 
+# Ubuntu apport adds errors for systemd DynamicUser processes.
+sys.excepthook = sys.__excepthook__
+
 
 class DSBotPlugin:
     def __init__(self, default_timeout=15):

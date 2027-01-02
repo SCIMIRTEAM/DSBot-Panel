@@ -117,8 +117,72 @@ export function githubRoutes(value = process.env.DSBOT_PLUGIN_GITHUB_MIRRORS) {
   return routes
 }
 
-export function parseGitHubUrl(url) {
-  check(typeof url === 'string', 'GitHub 地址无效')
+
+// Accept common ways of copying a repository address, while keeping the same host restrictions.
+function normalizeGitHubUrl(url) {
+  check(typeof url === 'string', 'GitHub 地址无效：请填写仓库地址，例如 https://github.com/SCIMIRTEAM/future-bot')
+  let s = url.replace(/[\u200B-\u200D\u2060\uFEFF]/g, '').trim()
+  check(s, 'GitHub 地址无效：地址不能为空，请填写例如 https://github.com/SCIMIRTEAM/future-bot')
+  const md = s.match(/^\[[^\]]*\]\((https?:\/\/[^)\s]+)\)$/)
+  if (md) s = md[1]
+  s = s.replace(/^[\x60<"'“「]+|[\x60>"'”」]+$/g, '').trim()
+  s = s.replace(/^git\s+clone\s+(?:--\S+\s+)*/, '')
+  check(!/\s/.test(s), 'GitHub 地址无效：地址中间不能包含空格或换行')
+
+  const ssh = s.match(/^(?:git@github\.com:|ssh:\/\/git@github\.com\/)(.+)$/)
+  if (ssh) s = 'https://github.com/' + ssh[1]
+
+  if (/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[\w.-]{1,100}\/?$/.test(s) &&
+      !/^(?:github\.com|www\.github\.com|gh-proxy\.com|ghproxy\.net|cdn\.jsdelivr\.net)\//i.test(s))
+    s = 'https://github.com/' + s
+
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) {
+    if (/^[^/]+\.[^/]+\//.test(s)) s = 'https://' + s
+    else fail(400, 'GitHub 地址无效：无法识别地址格式，请填写 https://github.com/用户名/仓库名')
+  }
+
+  const scheme = s.match(/^([a-z][a-z0-9+.-]*):\/\//i)
+  check(scheme && /^https$/i.test(scheme[1]), 'GitHub 地址无效：只支持 HTTPS 地址，请把地址改为 https:// 开头')
+  let rest = s.slice(scheme[0].length)
+  const slash = rest.indexOf('/')
+  check(slash > 0, 'GitHub 地址无效：缺少用户名和仓库名，请填写 https://github.com/用户名/仓库名')
+  let host = rest.slice(0, slash).toLowerCase()
+  let path = rest.slice(slash)
+  check(!host.includes('@'), 'GitHub 地址无效：地址中不能包含用户名或密码')
+
+  const known = ['github.com', 'www.github.com', 'gh-proxy.com', 'ghproxy.net', 'cdn.jsdelivr.net']
+  check(known.includes(host), 'GitHub 地址无效：不支持网站 ' + host.slice(0, 100) + '，只支持 github.com、gh-proxy.com、ghproxy.net 和 cdn.jsdelivr.net')
+
+  // Browser addresses can contain sharing fragments or repository display tabs.
+  path = path.replace(/#(?:readme|readme-ov-file)$/i, '')
+  path = path.replace(/\?tab=(?:readme|readme-ov-file)$/i, '')
+  check(!/[?#]/.test(path), 'GitHub 地址无效：请去掉地址中 ? 或 # 后面的内容，只保留仓库地址')
+
+  const fixInner = value => {
+    let v = value
+    v = v.replace(/^https:\/\/(?:www\.)?github\.com\//i, 'https://github.com/')
+    v = v.replace(/^(?:www\.)?github\.com\//i, 'https://github.com/')
+    const repo = v.match(/^https:\/\/github\.com\/([^/]+)\/([^/]+)(.*)$/)
+    if (!repo) {
+      if (/^https:\/\/github\.com\/[^/]+\/?$/.test(v))
+        fail(400, 'GitHub 地址无效：缺少仓库名，请填写 https://github.com/用户名/仓库名')
+      fail(400, 'GitHub 地址无效：镜像地址后面需要接 github.com 的仓库地址，例如 https://gh-proxy.com/https://github.com/用户名/仓库名')
+    }
+    let name = repo[2].replace(/\.git$/i, '')
+    let suffix = repo[3]
+    const blob = suffix.match(/^\/(?:blob|raw)\/([\w.-]{1,128})\/.+$/)
+    if (blob) suffix = '/tree/' + blob[1]
+    return 'https://github.com/' + repo[1] + '/' + name + suffix
+  }
+
+  if (host === 'www.github.com') host = 'github.com'
+  if (host === 'github.com') return fixInner('https://github.com' + path)
+  if (host === 'gh-proxy.com' || host === 'ghproxy.net')
+    return 'https://' + host + '/' + fixInner(path.slice(1))
+  return 'https://' + host + path.replace(/^(\/gh\/[^/]+\/[^/@]+)\.git(?=@|\/|$)/i, '$1')
+}
+function parseStrictGitHubUrl(url) {
+  check(typeof url === 'string', 'GitHub 地址无效：仓库名、分支或路径格式不正确，请填写 https://github.com/用户名/仓库名')
   let inner = url
   for (const prefix of githubMirrors.values()) {
     if (url.startsWith(prefix)) {
@@ -132,20 +196,24 @@ export function parseGitHubUrl(url) {
     const [, owner, repo, ref, rest] = jsd
     const parts = rest === undefined || rest === '' ? [] : rest.replace(/\/$/, '').split('/')
     check([owner, repo, ref, ...parts].every(valid) &&
-      parts.every(x => /^[\w.-]{1,255}$/.test(x)), 'GitHub 地址无效')
+      parts.every(x => /^[\w.-]{1,255}$/.test(x)), 'GitHub 地址无效：仓库名、分支或路径格式不正确，请填写 https://github.com/用户名/仓库名')
     return { owner, repo, ref }
   }
   const match = inner.match(/^https:\/\/github\.com\/([a-zA-Z0-9][a-zA-Z0-9-]{0,38})\/([\w.-]{1,100})(?:\/(?:tree|releases\/tag)\/([\w.-]{1,128}))?\/?$/)
   if (match) {
-    check(match.slice(1).every(valid), 'GitHub 地址无效')
+    check(match.slice(1).every(valid), 'GitHub 地址无效：仓库名、分支或路径格式不正确，请填写 https://github.com/用户名/仓库名')
     const [, owner, repo, ref] = match
     return { owner, repo, ref }
   }
   const archive = inner.match(/^https:\/\/github\.com\/([a-zA-Z0-9][a-zA-Z0-9-]{0,38})\/([\w.-]{1,100})\/(?:archive\/(?:refs\/(heads|tags)\/)?([\w.-]{1,128}?)\.zip|zipball(?:\/([\w.-]{1,128}))?)\/?$/)
-  check(archive && archive.slice(1).every(valid), 'GitHub 地址无效')
+  check(archive && archive.slice(1).every(valid), 'GitHub 地址无效：仓库名、分支或路径格式不正确，请填写 https://github.com/用户名/仓库名')
   const [, owner, repo, kind, name, zipball] = archive
   const ref = kind ? 'refs/' + kind + '/' + name : (name || zipball)
   return { owner, repo, ref }
+}
+
+export function parseGitHubUrl(url) {
+  return parseStrictGitHubUrl(normalizeGitHubUrl(url))
 }
 
 const blocked = new BlockList()
@@ -187,7 +255,7 @@ async function download(value, { github = false, index = false, signal = AbortSi
           value = new URL(res.headers.location, url).href
           continue
         }
-        fail(res.statusCode === 404 ? 404 : 502, '下载失败')
+        fail(res.statusCode === 404 ? 404 : 502, res.statusCode === 404 ? '下载失败：找不到仓库或分支（HTTP 404），请确认仓库是公开的，并且仓库名和分支名正确' : '下载失败：服务器返回 HTTP ' + res.statusCode)
       }
       const chunks = []
       let length = 0
@@ -344,6 +412,11 @@ export async function inspectMarket(id) {
   return inspect({ type: 'market', id, marketUrl, sha256: item.sha256 },
     root => extractZipSafe(buffer, root), item)
 }
+const installJobs = new Map()
+export function installProgress(stageId) {
+  return installJobs.get(stageId) || { steps: [], status: 'waiting' }
+}
+
 export async function commitInstall({ stageId, accounts, enable }) {
   check(enable === undefined || typeof enable === 'boolean', '启用状态无效')
   const stage = stages.get(stageId)
@@ -359,8 +432,20 @@ export async function commitInstall({ stageId, accounts, enable }) {
   clearTimeout(timer)
   try {
     if (old?.enabled) await stopPlugin(id)
-    try { await run(['plugin-install', id, stageId]) }
+    const progress = { steps: [], status: 'running' }
+    if (installJobs.size >= 20) installJobs.delete(installJobs.keys().next().value)
+    installJobs.set(stageId, progress)
+    try {
+      await run(['plugin-install', id, stageId], '', step => {
+        progress.steps.push(step)
+        if (progress.steps.length > 50) progress.steps.shift()
+        if (step.detail) console.log('插件 ' + id + '：' + step.detail)
+      })
+      progress.status = 'success'
+    }
     catch (err) {
+      progress.status = 'failed'
+      progress.steps.push({ step: '安装失败', status: 'failed', detail: err.message })
       if (old?.enabled) await startPlugin(id)
       throw err
     }

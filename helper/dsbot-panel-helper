@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """Privileged entry point. Never forward child diagnostics or configuration text."""
 import base64
+import contextlib
 import fcntl
 import json
 import os
@@ -250,15 +251,19 @@ def latest_qq(root):
 
 def check():
     result = versions() | dict(latestCli=None, latestQQ=latest_qq(ROOT))
-    try:
-        with urllib.request.urlopen('https://registry.npmjs.org/@napuketto/cli/latest', timeout=8) as r:
-            v = json.loads(r.read(1048576))['version']
-            if re.fullmatch(SEMVER, v):
-                result['latestCli'] = v
-    except (OSError, ValueError, KeyError):
-        pass
+    for registry in component_registries():
+        try:
+            with urllib.request.urlopen(registry + '/@napuketto/cli/latest', timeout=8) as r:
+                v = json.loads(r.read(1048576))['version']
+                if re.fullmatch(SEMVER, v):
+                    result['latestCli'] = v
+                    break
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            upgrade_log(f'检查 Napuketto 版本失败 {registry}: {type(e).__name__}')
     result['available'] = any(result[k] and result[t] and order(result[t]) > order(result[k])
                               for k, t in [('qq', 'latestQQ'), ('cli', 'latestCli')])
+    if not result['latestCli']:
+        result['checkError'] = '无法获取 Napuketto 最新版本，已尝试 npmmirror、腾讯云、华为云和 npm 官方源，请检查服务器网络'
     return result
 
 
@@ -267,11 +272,20 @@ def upgrade():
         emit(dict(step=step, status=status, detail=detail))
 
     info = check()
-    require(info['qq'] and info['cli'] and STUB.is_file() and not STUB.is_symlink())
+    if not info['qq'] or not info['cli']:
+        raise UpgradeError('没有找到已安装的 Napuketto 或 Linux QQ，请重新运行一键安装命令')
+    if not STUB.is_file() or STUB.is_symlink():
+        raise UpgradeError('没有找到有效的开源 stub，请重新运行一键安装命令')
     if not info['available']:
-        require(info['latestCli'] and info['latestQQ'])
+        if not (info['latestCli'] and info['latestQQ']):
+            raise UpgradeError(info.get('checkError') or '无法获取最新版本信息，请检查网络后重试')
         report('完成', 'success', '已是最新版本')
         return 0
+    current_step = ['备份']
+    original_report = report
+    def report(step, status='running', detail=''):
+        current_step[0] = step
+        original_report(step, status, detail)
     report('备份')
     backup = Path(tempfile.mkdtemp(prefix='.backup-', dir=ROOT))
     files = ['package.json', 'package-lock.json']
@@ -291,28 +305,37 @@ def upgrade():
                 os.umask(0o022)
                 stage.chmod(0o755)
                 try:
-                    command('/opt/node24/bin/npm', 'install', '--ignore-scripts', '--no-audit',
-                            '--no-fund', '--save-exact', '@napuketto/cli@' + target,
-                            cwd=stage, timeout=480)
+                    install_napuketto_upgrade(stage, backup, files, target)
                 finally:
                     os.umask(0o077)
                 for path in (stage / 'node_modules').rglob('*'):
                     if ('stub' in str(path.relative_to(stage)).lower() and
                             path.suffix.lower() in ('.so', '.dll', '.dylib', '.node')):
                         path.unlink()
-                require(cli_version(stage) == target)
+                if cli_version(stage) != target:
+                    raise UpgradeError('安装后的 Napuketto 版本与目标版本不一致')
+                apply_upgrade_image_patch(stage)
+                chown = os.geteuid() == 0
+                for current_dir, dirs, names in os.walk(stage / 'node_modules'):
+                    for p in [Path(current_dir), *[Path(current_dir) / n for n in names]]:
+                        if p.is_symlink():
+                            continue
+                        if chown:
+                            os.chown(p, 0, 0)
+                        mode = p.stat().st_mode
+                        if mode & 0o022:
+                            p.chmod(mode & ~0o022)
             root = stage if update else ROOT
             v = info['qq']
             candidate = latest_qq(root)
             if candidate and order(candidate) > order(v):
                 report('更新 QQ', detail=candidate)
-                command(NODE, root / CLI, '-d', DATA, 'qq', 'update', user=True, timeout=480,
-                        env={'NAPUKETTO_LINUX_STUB': str(STUB)})
+                install_qq_upgrade(root, candidate)
                 v = candidate
             report('校验符号与加载')
-            require(inspect_stub(v)['symbols'])
-            command('env', 'LD_PRELOAD=' + str(STUB), NODE, '-e',
-                    'process.dlopen(module,process.argv[1],2)', wrapper(v), user=True, timeout=20)
+            if not inspect_stub(v)['symbols']:
+                raise UpgradeError('当前开源 stub 与新版 QQ 不兼容，请重新运行一键安装命令重新编译 stub')
+            verify_qq_libraries(v)
             report('切换版本')
             if update:
                 # Never activate a release which rejects an existing account.
@@ -327,13 +350,16 @@ def upgrade():
             if v != info['qq']:
                 old = (backup / ENV.name).read_text()
                 atomic(ENV, old.replace('/linux-x64/' + info['qq'], '/linux-x64/' + v).encode())
-    except BaseException:
+    except BaseException as e:
+        upgrade_log(f'{current_step[0]}失败：{type(e).__name__}: {e}')
         for name in reversed(changed):
             if name == 'node_modules' and (ROOT / name).exists():
                 os.replace(ROOT / name, backup / 'rejected')
             os.replace(backup / name, ROOT / name)
         atomic(ENV, (backup / ENV.name).read_bytes())
-        report('回滚', 'failed', '升级失败，已恢复备份')
+        reason = str(e) if isinstance(e, UpgradeError) else describe_failure(e)
+        step = current_step[0]
+        original_report('回滚', 'failed', f'{step}失败：{reason}。已恢复备份')
         return 1
     report('完成', 'success', '请逐个重启账号使新版本生效')
     return 0
@@ -393,8 +419,9 @@ def plugin_override(plugin, tree):
         arg = '"' + arg.replace('"', r'\"') + '"'
     lines = ['[Service]', f'WorkingDirectory={root}']
     if runtime == 'python':
-        py_paths = [f'{SDK_DIR}/python', '/opt/dsbot-panel/plugin-libs', '/opt/dsbot-panel/ai-chat-libs']
-        lines += [f'ExecStart=/usr/bin/python3 -s -B {arg}',
+        py_paths = [str(plugin_deps_dir(plugin)), f'{SDK_DIR}/python', '/opt/dsbot-panel/plugin-libs', '/opt/dsbot-panel/ai-chat-libs']
+        lines += [f'ExecStart=/usr/bin/python3 -s -B {SDK_DIR}/python/dsbot_launch.py {arg}',
+                  'LimitCORE=0',
                   f'Environment=PYTHONPATH={":".join(py_paths)}',
                   'Environment=PYTHONUNBUFFERED=1']
     else:
@@ -431,6 +458,427 @@ def swap_plugin(tree, target):
         raise OSError(err, os.strerror(err))
 
 
+
+class UpgradeError(Exception):
+    """An error whose message is safe to show to the administrator."""
+
+
+PLUGIN_PYTHON = '/usr/bin/python3'
+PIP_CONFIG = Path('/etc/pip.conf')
+# Older future-bot releases did not ship requirements.txt.
+LEGACY_PYTHON_DEPS = {
+    'future-bot': ['pydantic>=2,<3', 'httpx[socks]', 'Pillow', 'pilk', 'segno'],
+}
+REQ_PATTERN = re.compile(
+    r'[A-Za-z0-9][A-Za-z0-9._-]*'
+    r'(?:\s*\[[A-Za-z0-9._-]+(?:\s*,\s*[A-Za-z0-9._-]+)*\])?'
+    r'(?:\s*(?:===|==|!=|~=|>=|<=|>|<)\s*[A-Za-z0-9.*+!_-]+'
+    r'(?:\s*,\s*(?:===|==|!=|~=|>=|<=|>|<)\s*[A-Za-z0-9.*+!_-]+)*)?'
+    r'(?:\s*;\s*[A-Za-z0-9_. <>=!"\'()]+)?'
+)
+
+
+def plugin_deps_dir(plugin):
+    return PLUGINS_DIR.parent / 'plugin-deps' / plugin
+
+
+def plugin_requirements(plugin, tree):
+    manifest = json.loads((tree / 'manifest.json').read_text(encoding='utf8'))
+    if manifest.get('runtime') != 'python':
+        return []
+    items = []
+    declared = 'pythonDependencies' in manifest
+    if declared:
+        value = manifest['pythonDependencies']
+        if not isinstance(value, list):
+            raise UpgradeError('插件依赖声明无效：manifest.json 中的 pythonDependencies 必须是列表')
+        items.extend(value)
+    path = tree / 'requirements.txt'
+    if path.is_file():
+        declared = True
+        if path.stat().st_size > 65536:
+            raise UpgradeError('插件的 requirements.txt 过大')
+        for line in path.read_text(encoding='utf8').splitlines():
+            line = re.sub(r'(^|\s+)#.*$', '', line).strip()
+            if line:
+                items.append(line)
+    if not declared:
+        items = list(LEGACY_PYTHON_DEPS.get(plugin, []))
+    if len(items) > 100:
+        raise UpgradeError('插件依赖过多，最多支持 100 个')
+    result = []
+    for item in items:
+        if not isinstance(item, str) or len(item) > 200 or not REQ_PATTERN.fullmatch(item.strip()):
+            raise UpgradeError('插件依赖声明无效：只支持 PyPI 包名和版本范围，不支持本地路径、网址或 pip 选项')
+        item = item.strip()
+        if item not in result:
+            result.append(item)
+    return result
+
+
+def pip_indexes():
+    import configparser
+    result = []
+    try:
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read(PIP_CONFIG, encoding='utf8')
+        for section in ('install', 'global'):
+            if parser.has_option(section, 'index-url'):
+                value = parser.get(section, 'index-url').strip()
+                if urlsplit(value).scheme in ('https', 'http'):
+                    result.append(value)
+    except (OSError, configparser.Error):
+        pass
+    result += ['https://pypi.tuna.tsinghua.edu.cn/simple', 'https://mirrors.aliyun.com/pypi/simple/',
+               'https://mirrors.cloud.tencent.com/pypi/simple']
+    return list(dict.fromkeys(result))
+
+
+def public_index(value):
+    u = urlsplit(value)
+    return u._replace(netloc=u.netloc.rsplit('@', 1)[-1]).geturl()
+
+
+def clean_error(text):
+    text = re.sub(r'(https?://)[^/\s@]+@', r'\1', str(text or ''))
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return ' '.join(lines[-6:])[-800:]
+
+
+def run_quiet(args, timeout=120, env=None):
+    return subprocess.run([str(a) for a in args], cwd='/', env=dict(os.environ) | (env or {}),
+                          timeout=timeout, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, errors='replace')
+
+
+def ensure_pip():
+    if run_quiet([PLUGIN_PYTHON, '-I', '-m', 'pip', '--version'], timeout=20).returncode == 0:
+        return PLUGIN_PYTHON
+    emit(dict(step='安装 Python 依赖', status='running', detail='服务器缺少 pip，正在安装 pip……'))
+    attempts = []
+    if shutil.which('apt-get'):
+        attempts.append(['apt-get', 'install', '-y', '-q', '--no-install-recommends', 'python3-pip'])
+    elif shutil.which('dnf'):
+        attempts.append(['dnf', 'install', '-y', 'python3-pip'])
+    for args in attempts:
+        try:
+            env = dict(DEBIAN_FRONTEND='noninteractive')
+            result = run_quiet(args, timeout=300, env=env)
+            if result.returncode != 0 and args[0] == 'apt-get':
+                run_quiet(['apt-get', 'update', '-q'], timeout=180, env=env)
+                run_quiet(args, timeout=300, env=env)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if run_quiet([PLUGIN_PYTHON, '-I', '-m', 'pip', '--version'], timeout=20).returncode == 0:
+        return PLUGIN_PYTHON
+    raise UpgradeError('服务器缺少 pip，自动安装也失败了。请以 root 运行 apt-get install python3-pip（RHEL 系系统使用 dnf install python3-pip）后重试')
+
+
+def readable_tree(path):
+    path = Path(path)
+    plugin_mode(path, 0o755)
+    for current, dirs, files in os.walk(path):
+        for name in dirs:
+            p = Path(current) / name
+            if not p.is_symlink():
+                plugin_mode(p, 0o755)
+        for name in files:
+            p = Path(current) / name
+            if not p.is_symlink():
+                executable = p.stat().st_mode & 0o111
+                plugin_mode(p, 0o755 if executable else 0o644)
+
+
+def copy_dependency_tree(src, dest):
+    """Copy packages built by an unprivileged process without following links."""
+    for name in os.listdir(src):
+        info = os.stat(name, dir_fd=src, follow_symlinks=False)
+        target = dest / name
+        if stat.S_ISDIR(info.st_mode):
+            child = os.open(name, DIR_FLAGS, dir_fd=src)
+            try:
+                target.mkdir()
+                copy_dependency_tree(child, target)
+            finally:
+                os.close(child)
+        elif stat.S_ISREG(info.st_mode):
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=src)
+            with os.fdopen(fd, 'rb') as source:
+                actual = os.fstat(fd)
+                if not stat.S_ISREG(actual.st_mode) or (actual.st_nlink > 1 and actual.st_uid == 0):
+                    raise UpgradeError('依赖包包含不支持的文件')
+                with target.open('xb') as output:
+                    shutil.copyfileobj(source, output)
+            target.chmod(0o755 if actual.st_mode & 0o111 else 0o644)
+        else:
+            raise UpgradeError('依赖包包含不支持的文件或符号链接：' + name)
+
+
+def install_dependency_packages(python, index, reqfile, dest):
+    """Build and install as an unprivileged user, since some packages (such as pilk) need compilation."""
+    import pwd
+    import signal
+    args = [python, '-m', 'pip', 'install', '--disable-pip-version-check',
+            '--no-input', '--no-cache-dir', '--prefer-binary', '--retries', '1', '--timeout', '20',
+            '--index-url', index]
+    if os.geteuid() != 0:
+        return run_quiet([*args, '--target', dest, '-r', reqfile], timeout=600)
+    try:
+        account = pwd.getpwnam('nobody')
+    except KeyError:
+        raise UpgradeError('服务器缺少 nobody 用户，无法安全安装插件依赖')
+    work = Path(tempfile.mkdtemp(prefix='.dsbot-pip-', dir=PLUGINS_DIR.parent))
+    try:
+        work.chmod(0o711)
+        build = work / 'build'
+        build.mkdir(mode=0o700)
+        output = build / 'deps'
+        output.mkdir()
+        for path in (build, output):
+            os.chown(path, account.pw_uid, account.pw_gid)
+        req = work / 'requirements.txt'
+        req.write_bytes(Path(reqfile).read_bytes())
+        req.chmod(0o644)
+        env = dict(os.environ, HOME=str(build), TMPDIR=str(build), USER=account.pw_name,
+                   LOGNAME=account.pw_name)
+        prefix = ['/usr/bin/setpriv', '--reuid=' + str(account.pw_uid),
+                  '--regid=' + str(account.pw_gid), '--clear-groups', '--no-new-privs',
+                  '--']
+        # The helper's private umask must not prevent reading the resulting files.
+        cmd = [*prefix, '/bin/sh', '-c', 'umask 022; exec "$@"', 'sh',
+               *args, '--target', str(output), '-r', str(req)]
+        proc = subprocess.Popen([str(a) for a in cmd], cwd=build, env=env,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, errors='replace',
+                                start_new_session=True)
+        try:
+            out, _ = proc.communicate(timeout=600)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.communicate()
+            raise
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if proc.returncode == 0:
+            fd = os.open(output, DIR_FLAGS)
+            try:
+                copy_dependency_tree(fd, dest)
+            except ValueError:
+                raise UpgradeError('依赖包包含不支持的文件')
+            finally:
+                os.close(fd)
+        return subprocess.CompletedProcess(cmd, proc.returncode, out)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+SYSTEM_DEPS_CHECK = r"""
+import sys, re, json
+from importlib.metadata import distribution, PackageNotFoundError
+try:
+    from pip._vendor.packaging.requirements import Requirement
+except ImportError:
+    Requirement = None
+for line in json.loads(sys.argv[1]):
+    if Requirement is not None:
+        req = Requirement(line)
+        if req.marker and not req.marker.evaluate():
+            continue
+        try:
+            d = distribution(req.name)
+        except PackageNotFoundError:
+            sys.exit(1)
+        if req.specifier and not req.specifier.contains(d.version, prereleases=True):
+            sys.exit(1)
+    else:
+        name = re.match(r'[A-Za-z0-9][A-Za-z0-9._-]*', line).group(0)
+        try:
+            distribution(name)
+        except PackageNotFoundError:
+            sys.exit(1)
+sys.exit(0)
+"""
+
+
+def system_dependencies_available(requirements):
+    try:
+        return run_quiet([PLUGIN_PYTHON, '-I', '-c', SYSTEM_DEPS_CHECK, json.dumps(requirements)],
+                         timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def ensure_python_build_tools():
+    """Install headers and compiler needed to build pilk, only when required."""
+    emit(dict(step='安装 Python 依赖', status='running', detail='正在安装编译 pilk 所需的 Python 开发文件和编译工具……'))
+    env = dict(DEBIAN_FRONTEND='noninteractive')
+    try:
+        if shutil.which('apt-get'):
+            args = ['apt-get', 'install', '-y', '-q', '--no-install-recommends', 'python3-dev', 'gcc']
+            result = run_quiet(args, timeout=600, env=env)
+            if result.returncode:
+                run_quiet(['apt-get', 'update', '-q'], timeout=180, env=env)
+                result = run_quiet(args, timeout=600, env=env)
+            return result.returncode == 0
+        if shutil.which('dnf'):
+            return run_quiet(['dnf', 'install', '-y', 'python3-devel', 'gcc'], timeout=600).returncode == 0
+    except (OSError, subprocess.SubprocessError) as e:
+        upgrade_log('安装 Python 编译环境失败：' + str(e))
+    return False
+
+
+def prepare_plugin_deps(plugin, tree, temp, reuse_existing=False, selected=None):
+    requirements = plugin_requirements(plugin, tree) if selected is None else list(selected)
+    if not requirements:
+        return None
+    import hashlib
+    digest = hashlib.sha256(json.dumps(requirements).encode()).hexdigest()
+    existing = plugin_deps_dir(plugin)
+    marker = existing / '.dsbot-requirements'
+    dest = Path(temp) / 'deps'
+    if reuse_existing and marker.is_file() and marker.read_text().strip() == digest:
+        return None
+    reqfile = Path(temp) / 'requirements-install.txt'
+    reqfile.write_text('\n'.join(requirements) + '\n', encoding='utf8')
+    if selected is None and plugin == 'future-bot':
+        optional = [x for x in requirements if re.match(r'(?i)^pilk(?:$|[\s<>=!~\[;])', x)]
+        if optional and len(optional) < len(requirements):
+            return prepare_future_deps(plugin, tree, temp, requirements, optional, digest)
+
+    python = ensure_pip()
+    errors = []
+    for index in pip_indexes():
+        if dest.exists():
+            shutil.rmtree(dest)
+        dest.mkdir(mode=0o755)
+        emit(dict(step='安装 Python 依赖', status='running',
+                  detail=f'正在从 {public_index(index)} 安装插件 {plugin} 的 Python 依赖：' + '、'.join(requirements)))
+        try:
+            result = install_dependency_packages(python, index, reqfile, dest)
+            if result.returncode == 0:
+                (dest / '.dsbot-requirements').write_text(digest + '\n')
+                readable_tree(dest)
+                emit(dict(step='安装 Python 依赖', status='success', detail=f'插件 {plugin} 的 Python 依赖安装完成'))
+                return dest
+            errors.append(public_index(index) + '：' + clean_error(result.stdout))
+        except subprocess.TimeoutExpired:
+            errors.append(public_index(index) + '：下载超时')
+        except OSError as e:
+            errors.append(public_index(index) + '：' + clean_error(e))
+    if dest.exists():
+        shutil.rmtree(dest)
+    if system_dependencies_available(requirements):
+        emit(dict(step='安装 Python 依赖', status='success',
+                  detail=f'镜像安装失败，插件 {plugin} 将使用服务器上已手动安装的 Python 依赖'))
+        return KEEP_SYSTEM_DEPS
+    raise UpgradeError(f'插件 {plugin} 的 Python 依赖安装失败，已尝试所有 pip 镜像。' + '；'.join(errors[-2:]))
+
+
+def merge_dependency_tree(source, dest):
+    for p in source.iterdir():
+        target = dest / p.name
+        if p.is_dir() and target.is_dir():
+            merge_dependency_tree(p, target)
+        elif not target.exists():
+            os.replace(p, target)
+
+
+def prepare_future_deps(plugin, tree, temp, requirements, optional, digest):
+    """Install core dependencies first. future-bot only needs pilk for SILK voice conversion."""
+    core = [x for x in requirements if x not in optional]
+    dest = prepare_plugin_deps(plugin, tree, temp, selected=core)
+    if dest is KEEP_SYSTEM_DEPS:
+        return dest
+
+    with tempfile.TemporaryDirectory(dir=PLUGINS_DIR) as optional_tmp:
+        errors = []
+        reqfile = Path(optional_tmp) / 'pilk.txt'
+        reqfile.write_text('\n'.join(optional) + '\n')
+        tools_tried = False
+        while True:
+            build_failed = False
+            installed = False
+            output = Path(optional_tmp) / 'deps'
+            for index in pip_indexes():
+                if output.exists():
+                    shutil.rmtree(output)
+                output.mkdir(mode=0o755)
+                emit(dict(step='安装 Python 依赖', status='running',
+                          detail=f'正在从 {public_index(index)} 安装可选语音依赖 pilk……'))
+                try:
+                    result = install_dependency_packages(PLUGIN_PYTHON, index, reqfile, output)
+                    if result.returncode == 0:
+                        merge_dependency_tree(output, dest)
+                        installed = True
+                        break
+                    errors.append(clean_error(result.stdout))
+                    if any(x in result.stdout for x in ('Failed building wheel', 'Failed to build', 'failed to build')):
+                        build_failed = True
+                        break
+                except (OSError, subprocess.SubprocessError) as e:
+                    errors.append(clean_error(e))
+            if installed or not build_failed or tools_tried:
+                break
+            tools_tried = True
+            if not ensure_python_build_tools():
+                break
+
+    (dest / '.dsbot-requirements').write_text(digest + '\n')
+    readable_tree(dest)
+    if installed:
+        emit(dict(step='安装 Python 依赖', status='success', detail=f'插件 {plugin} 的 Python 依赖全部安装完成'))
+    else:
+        upgrade_log('pilk 安装失败：' + '；'.join(errors[-2:]))
+        emit(dict(step='安装 Python 依赖', status='success',
+                  detail='主要依赖已安装，插件可以启动。可选的 pilk 未安装成功，SILK 语音转换不可用；可安装 python3-dev 和 gcc 后重新安装插件。详情：/var/log/dsbot-panel-upgrade.log'))
+    return dest
+
+
+KEEP_SYSTEM_DEPS = object()
+
+
+class DependencySwap:
+    """Replace a plugin's dependency directory and allow restoring the previous one."""
+    def __init__(self, plugin, prepared, temp):
+        self.target = plugin_deps_dir(plugin)
+        self.prepared = prepared
+        self.backup = Path(temp) / 'deps-backup'
+        self.touched = False
+
+    def apply(self):
+        parent = self.target.parent
+        if self.prepared is KEEP_SYSTEM_DEPS:
+            return
+        if self.prepared is None and not self.target.exists():
+            return
+        parent.mkdir(mode=0o755, exist_ok=True)
+        plugin_mode(parent, 0o755)
+        self.touched = True
+        if self.target.exists():
+            os.replace(self.target, self.backup)
+        if self.prepared is not None:
+            os.replace(self.prepared, self.target)
+
+    def rollback(self):
+        if not self.touched:
+            return
+        if self.target.exists():
+            shutil.rmtree(self.target)
+        if self.backup.exists():
+            os.replace(self.backup, self.target)
+
+
+def write_override(conf, data):
+    atomic(conf, data)
+    conf.chmod(0o644)
+
+
 def install_plugin(plugin, stage, dropin):
     require(re.fullmatch(r'[a-z0-9_-]{4,64}', stage))
     parent = os.open(STAGING_DIR, DIR_FLAGS)
@@ -446,6 +894,8 @@ def install_plugin(plugin, stage, dropin):
             finally:
                 os.close(src)
             override = plugin_override(plugin, tree)
+            prepared = prepare_plugin_deps(plugin, tree, tmp)
+            dependency_swap = DependencySwap(plugin, prepared, tmp)
             plugin_mode(tree, 0o755)
             dropin.mkdir(exist_ok=True)
             dropin.chmod(0o755)
@@ -454,10 +904,12 @@ def install_plugin(plugin, stage, dropin):
             old = conf.read_bytes() if conf.exists() else None
             swap_plugin(tree, target)
             try:
+                dependency_swap.apply()
                 atomic(conf, override)
                 conf.chmod(0o644)
                 command('systemctl', 'daemon-reload')
             except Exception:
+                dependency_swap.rollback()
                 swap_plugin(target, tree)
                 if old is None:
                     conf.unlink(missing_ok=True)
@@ -492,11 +944,644 @@ def plugin_command(op, args):
             except subprocess.CalledProcessError:
                 if command('systemctl', 'show', name, '-p', 'LoadState', '--value') != 'not-found':
                     raise
-        for path in (dropin, PLUGINS_DIR / plugin):
+        for path in (dropin, PLUGINS_DIR / plugin, plugin_deps_dir(plugin)):
             if path.exists():
                 shutil.rmtree(path)
         command('systemctl', 'daemon-reload')
     return dict(ok=True)
+
+
+
+def describe_failure(e):
+    if isinstance(e, subprocess.TimeoutExpired):
+        return '命令执行超时：' + Path(str(e.cmd[0])).name
+    if isinstance(e, subprocess.CalledProcessError):
+        return '命令执行失败：' + Path(str(e.cmd[0])).name + '（退出码 ' + str(e.returncode) + '）'
+    if isinstance(e, FileNotFoundError):
+        return '缺少文件或命令：' + str(e.filename or '')
+    if isinstance(e, PermissionError):
+        return '没有权限访问：' + str(e.filename or '')
+    if isinstance(e, ValueError) and not str(e):
+        return '校验未通过，请查看日志：' + str(UPGRADE_LOG)
+    return clean_error(type(e).__name__ + ': ' + str(e))
+
+
+def component_registries():
+    result = []
+    try:
+        for line in (ROOT / '.npmrc').read_text().splitlines():
+            if line.strip().startswith('registry='):
+                value = line.split('=', 1)[1].strip().rstrip('/')
+                if urlsplit(value).scheme == 'https':
+                    result.append(value)
+    except OSError:
+        pass
+    return list(dict.fromkeys([*result, *CN_NPM, 'https://registry.npmjs.org']))
+
+
+def install_napuketto_upgrade(stage, backup, files, target):
+    errors = []
+    for index, registry in enumerate(component_registries()):
+        if index:
+            emit(dict(step='安装 Napuketto', status='running',
+                      detail='上一个 npm 源安装失败，正在切换到 ' + (urlsplit(registry).hostname or registry)))
+            shutil.rmtree(stage / 'node_modules', ignore_errors=True)
+            for name in files:
+                shutil.copy2(backup / name, stage / name)
+        try:
+            command('/opt/node24/bin/npm', 'install', '--ignore-scripts', '--no-audit',
+                    '--no-fund', '--save-exact', '--registry=' + registry,
+                    '@napuketto/cli@' + target, cwd=stage, timeout=480)
+            return
+        except (subprocess.SubprocessError, OSError) as e:
+            upgrade_log(f'Napuketto 安装失败 {registry}: {describe_failure(e)}')
+            errors.append(urlsplit(registry).hostname or registry)
+    raise UpgradeError('Napuketto 下载或安装失败，已尝试：' + '、'.join(errors) + '。请检查网络和磁盘空间')
+
+
+def apply_upgrade_image_patch(root):
+    patches = sorted((PANEL_DIR / 'napuketto/patches').glob('napuketto-adapter-*-inbound-images.patch'))
+    with tempfile.TemporaryDirectory(prefix='dsbot-patch-') as tmp:
+        if not patches:
+            try:
+                source, _ = download_panel(tmp)
+                patches = sorted((source / 'napuketto/patches').glob('napuketto-adapter-*-inbound-images.patch'))
+            except Exception as e:
+                emit(dict(step='入站图片补丁', status='success',
+                          detail='未能获取入站图片补丁，Napuketto 仍可使用：' +
+                          (str(e) if isinstance(e, UpgradeError) else describe_failure(e))))
+                return
+        if not patches:
+            return
+        patch_file = patches[0]
+        target = next((line[6:].strip() for line in patch_file.read_text().splitlines()
+                       if line.startswith('+++ b/')), '')
+        if target and (root / target).is_file() and 'DSBOT_IMAGE_DIR' in (root / target).read_text(errors='replace'):
+            return
+        ok = False
+        try:
+            if shutil.which('patch'):
+                base = ['patch', '-d', str(root), '-p1', '--forward', '-i', str(patch_file)]
+                dry = run_quiet([*base, '--dry-run'], timeout=30)
+                if dry.returncode == 0:
+                    applied = run_quiet([*base, '--no-backup-if-mismatch'], timeout=30)
+                    ok = applied.returncode == 0
+                    if not ok:
+                        upgrade_log(clean_error(applied.stdout))
+                else:
+                    upgrade_log(clean_error(dry.stdout))
+        except (OSError, subprocess.SubprocessError) as e:
+            upgrade_log('入站图片补丁失败：' + describe_failure(e))
+        if ok:
+            emit(dict(step='入站图片补丁', status='success', detail='已重新应用入站图片补丁'))
+        else:
+            emit(dict(step='入站图片补丁', status='success',
+                      detail='当前 Napuketto 版本无法应用入站图片补丁，其他功能不受影响，插件可能收不到部分图片'))
+
+
+def install_qq_upgrade(root, version):
+    import hashlib
+    import platform
+    arch = 'arm64' if platform.machine() in ('aarch64', 'arm64') else 'x64'
+    release = None
+    for p in (root / 'node_modules/@napuketto/loader').rglob('releases.json'):
+        data = json.loads(p.read_text())
+        if isinstance(data, dict):
+            for item in data.get('known', []):
+                if (isinstance(item, dict) and item.get('platform') == 'linux' and
+                        item.get('arch') == arch and item.get('version') == version and
+                        str(item.get('url', '')).endswith('.deb')):
+                    release = item
+    if release is None:
+        # Compatibility with older loader metadata.
+        command(NODE, root / CLI, '-d', DATA, 'qq', 'update', user=True, timeout=480,
+                env={'NAPUKETTO_LINUX_STUB': str(STUB)})
+        return
+    with contextlib.ExitStack() as stack:
+        # The Napuketto user owns DATA. Pin each directory so it cannot redirect root writes.
+        try:
+            fd = os.open(DATA, DIR_FLAGS)
+        except OSError as e:
+            raise UpgradeError('无法安全打开 QQ 数据目录：' + str(DATA)) from e
+        stack.callback(os.close, fd)
+        for part in ('qq-files', 'linux-' + arch):
+            try:
+                os.mkdir(part, 0o755, dir_fd=fd)
+                child = os.open(part, DIR_FLAGS, dir_fd=fd)
+                os.fchmod(child, 0o755)
+            except FileExistsError:
+                try:
+                    child = os.open(part, DIR_FLAGS, dir_fd=fd)
+                except OSError as e:
+                    raise UpgradeError('QQ 数据目录包含符号链接或无效目录：' + part) from e
+            fd = child
+            stack.callback(os.close, fd)
+        pinned = Path('/proc/self/fd') / str(fd)
+        existing = pinned / version
+        if existing.is_symlink():
+            raise UpgradeError('QQ 版本目录是符号链接，已停止升级')
+        if (existing / 'versions' / version / 'resources/app/wrapper.node').is_file():
+            return
+        _download_and_install_qq(release, version, pinned)
+
+
+def _download_and_install_qq(release, version, pinned):
+    import hashlib
+    target = pinned / version
+    url = release['url'].replace('/QQNTV2/', '/qqntv2/')
+    if urlsplit(url).scheme != 'https':
+        raise UpgradeError('QQ 下载地址必须使用 HTTPS')
+    with tempfile.TemporaryDirectory(prefix='.qq-upgrade-', dir=ROOT) as tmp:
+        tmp = Path(tmp)
+        tmp.chmod(0o755)
+        deb = tmp / 'qq.deb'
+        last = None
+        for attempt in range(3):
+            try:
+                digest = hashlib.sha256()
+                size = 0
+                with urllib.request.urlopen(url, timeout=60) as response, open(deb, 'wb') as out:
+                    while True:
+                        chunk = response.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        size += len(chunk)
+                        if size > 1024 * 1024 * 1024:
+                            raise UpgradeError('QQ 安装包过大')
+                        digest.update(chunk)
+                        out.write(chunk)
+                if release.get('sha256') and digest.hexdigest() != release['sha256']:
+                    raise UpgradeError('QQ 安装包校验失败，已停止升级')
+                last = None
+                break
+            except UpgradeError:
+                raise
+            except OSError as e:
+                last = e
+                upgrade_log('QQ 下载失败：' + describe_failure(e))
+        if last is not None:
+            raise UpgradeError('从腾讯 CDN 下载 Linux QQ 失败，请检查能否访问 qqdl.gtimg.cn')
+        extracted = tmp / 'extracted'
+        extracted.mkdir()
+        if shutil.which('dpkg-deb'):
+            command('dpkg-deb', '-x', deb, extracted, timeout=180)
+        else:
+            work = tmp / 'ar'
+            work.mkdir()
+            command('ar', 'x', deb, cwd=work, timeout=60)
+            archives = sorted(work.glob('data.tar*'))
+            if not archives:
+                raise UpgradeError('无法解压 QQ 安装包')
+            command('tar', '-xf', archives[0], '-C', extracted, timeout=180)
+        app = extracted / 'opt/QQ/resources/app'
+        if not (app / 'wrapper.node').is_file():
+            raise UpgradeError('QQ 安装包中没有找到 wrapper.node')
+        staged = tmp / 'staged'
+        dest = staged / 'versions' / version / 'resources/app'
+        dest.mkdir(parents=True)
+        for p in app.iterdir():
+            if p.is_file() and not p.is_symlink() and (
+                    p.suffix in ('.node', '.so') or '.so.' in p.name or
+                    p.name in ('cacert.pem', 'package.json', 'application.json')):
+                shutil.copy2(p, dest / p.name)
+        if (app / 'sharp-lib').is_dir():
+            shutil.copytree(app / 'sharp-lib', dest / 'sharp-lib', symlinks=True)
+        readable_tree(staged)
+        if target.exists():
+            shutil.rmtree(target)
+        try:
+            os.replace(staged, target)
+        except OSError as e:
+            if e.errno != 18:  # EXDEV: different filesystems
+                raise
+            shutil.copytree(staged, target, symlinks=True)
+
+
+def verify_qq_libraries(version):
+    path = wrapper(version)
+    output = command('env', 'LD_LIBRARY_PATH=' + str(path.parent), 'ldd', path, user=True, timeout=20)
+    missing = sorted({line.split()[0] for line in output.splitlines() if 'not found' in line and line.split()})
+    if missing:
+        raise UpgradeError('Linux QQ 缺少系统库：' + '、'.join(missing) + '。请重新运行一键安装命令安装运行库')
+
+
+PANEL_DIR = Path('/opt/dsbot-panel')
+HELPER_PATH = Path('/usr/local/libexec/dsbot-panel/helper')
+RUNNER_PATH = Path('/usr/local/lib/napuketto/run')
+SUDOERS_PATH = Path('/etc/sudoers.d/dsbot-panel')
+PANEL_ENV = Path('/etc/dsbot-panel/panel.env')
+PANEL_ARCHIVE = 'https://github.com/SCIMIRTEAM/DSBot-Panel/archive/refs/heads/main.tar.gz'
+PANEL_CODELOAD = 'https://codeload.github.com/SCIMIRTEAM/DSBot-Panel/tar.gz/refs/heads/main'
+UPGRADE_LOG = Path('/var/log/dsbot-panel-upgrade.log')
+CN_NPM = ('https://registry.npmmirror.com', 'https://mirrors.cloud.tencent.com/npm',
+          'https://repo.huaweicloud.com/repository/npm')
+
+
+def upgrade_log(message):
+    try:
+        with open(UPGRADE_LOG, 'a', encoding='utf8') as f:
+            import time
+            f.write(time.strftime('%Y-%m-%d %H:%M:%S ') + str(message) + '\n')
+    except OSError:
+        pass
+
+
+def fetch_bytes(url, limit=20 * 1024 * 1024, timeout=30):
+    if urlsplit(url).scheme != 'https':
+        raise UpgradeError('下载地址必须使用 HTTPS')
+    req = urllib.request.Request(url, headers={'User-Agent': 'DSBot-Panel'})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = r.read(limit + 1)
+    if len(data) > limit:
+        raise UpgradeError('下载文件过大')
+    return data
+
+
+def panel_sources():
+    setting = None
+    try:
+        for line in PANEL_ENV.read_text().splitlines():
+            if line.startswith('DSBOT_PLUGIN_GITHUB_MIRRORS='):
+                setting = line.split('=', 1)[1].strip().strip('"\'')
+    except OSError:
+        pass
+    mirrors = {
+        'gh-proxy.com': 'https://gh-proxy.com/' + PANEL_ARCHIVE,
+        'ghproxy.net': 'https://ghproxy.net/' + PANEL_ARCHIVE,
+    }
+    if setting is None:
+        # The Chinese installer stores no choice; prefer mirrors reachable from mainland China.
+        # A manual install may also use GitHub directly.
+        return [mirrors['gh-proxy.com'], mirrors['ghproxy.net'], PANEL_ARCHIVE, PANEL_CODELOAD]
+    if setting in ('', 'none'):
+        return [PANEL_ARCHIVE, PANEL_CODELOAD]
+    result = []
+    items = [x.strip() for x in setting.split(',')]
+    def host(item):
+        return item.removeprefix('https://').rstrip('/')
+    if 'direct' not in items:
+        result += [PANEL_ARCHIVE, PANEL_CODELOAD]
+    for item in items:
+        name = host(item)
+        if name == 'direct':
+            result += [PANEL_ARCHIVE, PANEL_CODELOAD]
+        elif name in mirrors:
+            result.append(mirrors[name])
+        else:
+            raise UpgradeError('DSBOT_PLUGIN_GITHUB_MIRRORS 配置无效：只支持 gh-proxy.com、ghproxy.net、direct 或 none')
+    return list(dict.fromkeys(result))
+
+
+def extract_panel(data, dest):
+    import io
+    import tarfile
+    dest = Path(dest)
+    total = 0
+    tops = set()
+    with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as tar:
+        for count, member in enumerate(tar):
+            if count > 5000:
+                raise UpgradeError('面板压缩包文件过多')
+            parts = member.name.split('/')
+            if member.name.startswith('/') or '\\' in member.name or any(p == '..' for p in parts):
+                raise UpgradeError('面板压缩包包含不安全的路径')
+            parts = [p for p in parts if p and p != '.']
+            if not parts:
+                continue
+            tops.add(parts[0])
+            if len(tops) > 1:
+                raise UpgradeError('面板压缩包目录结构无效')
+            if member.isdir():
+                continue
+            if not member.isfile() or len(parts) < 2:
+                if member.isdir():
+                    continue
+                raise UpgradeError('面板压缩包包含不支持的文件类型')
+            total += member.size
+            if total > 100 * 1024 * 1024:
+                raise UpgradeError('面板压缩包解压后过大')
+            target = dest.joinpath(*parts[1:])
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with tar.extractfile(member) as source, open(target, 'xb') as out:
+                shutil.copyfileobj(source, out)
+            target.chmod(0o755 if member.mode & 0o111 else 0o644)
+    for needed in ('package.json', 'server/index.js', 'helper/dsbot-panel-helper',
+                   'public/index.html', 'systemd/napuketto-run', 'systemd/dsbot-panel.service',
+                   'sudoers/dsbot-panel', 'sdk/python/dsbot_plugin.py'):
+        if not (dest / needed).is_file():
+            raise UpgradeError('面板压缩包缺少文件：' + needed)
+    pkg = json.loads((dest / 'package.json').read_text())
+    if not isinstance(pkg, dict) or pkg.get('name') != 'dsbot-panel':
+        raise UpgradeError('下载的压缩包不是 DSBot-Panel')
+    return dest
+
+
+def download_panel(dest):
+    errors = []
+    for index, url in enumerate(panel_sources()):
+        target = Path(dest) / ('source-' + str(index))
+        target.mkdir(parents=True, exist_ok=True)
+        try:
+            data = fetch_bytes(url, timeout=30)
+            extract_panel(data, target)
+            upgrade_log('面板下载成功：' + url)
+            return target, url
+        except Exception as e:
+            upgrade_log(f'面板下载失败：{url}：{type(e).__name__}: {e}')
+            errors.append((urlsplit(url).hostname or url) + '（' + (str(e) if isinstance(e, UpgradeError) else type(e).__name__) + '）')
+            shutil.rmtree(target, ignore_errors=True)
+    raise UpgradeError('无法下载面板：' + '、'.join(errors) + '。请检查服务器网络后重试，日志：' + str(UPGRADE_LOG))
+
+
+def panel_file_map(src, helper_bytes=None):
+    src = Path(src)
+    files = {}
+    def add_tree(relative):
+        base = src / relative
+        if base.is_dir():
+            for p in sorted(base.rglob('*')):
+                if p.is_file() and '__pycache__' not in p.parts:
+                    rel = p.relative_to(src)
+                    files[PANEL_DIR / rel] = (p.read_bytes(), 0o644)
+    for folder in ('sdk/js', 'sdk/python', 'public/assets', 'public/js', 'public/css',
+                   'napuketto/patches', 'napuketto/stub'):
+        add_tree(folder)
+    for name in ('package.json', 'public/index.html'):
+        p = src / name
+        if p.is_file():
+            files[PANEL_DIR / name] = (p.read_bytes(), 0o644)
+    for p in sorted((src / 'server').rglob('*.js')):
+        if p.is_file():
+            files[PANEL_DIR / p.relative_to(src)] = (p.read_bytes(), 0o644)
+    # Do not install compiled stub artifacts from a source archive.
+    for p in list(files):
+        if p.name == 'libnapuketto_stub.so':
+            del files[p]
+    helper = (src / 'helper/dsbot-panel-helper').read_bytes()
+    if HELPER_PATH.is_file():
+        first = HELPER_PATH.read_bytes().split(b'\n', 1)[0]
+        if first.startswith(b'#!'):
+            helper = first + b'\n' + helper.split(b'\n', 1)[1]
+    files[HELPER_PATH] = (helper, 0o755)
+    files[RUNNER_PATH] = ((src / 'systemd/napuketto-run').read_bytes(), 0o755)
+    for p in sorted((src / 'systemd').glob('*.service')):
+        files[SYSTEMD_DIR / p.name] = (p.read_bytes(), 0o644)
+    files[SUDOERS_PATH] = ((src / 'sudoers/dsbot-panel').read_bytes(), 0o440)
+    return files
+
+
+def changed_panel_files(files):
+    return {p: v for p, v in files.items()
+            if not p.is_file() or p.is_symlink() or p.read_bytes() != v[0]}
+
+
+def check_panel():
+    try:
+        with tempfile.TemporaryDirectory(prefix='dsbot-panel-check-') as tmp:
+            src, url = download_panel(tmp)
+            files = panel_file_map(src)
+            changed = changed_panel_files(files)
+            return dict(panelAvailable=bool(changed),
+                        panelLatest=json.loads((src / 'package.json').read_text()).get('version'),
+                        panelError=None)
+    except Exception as e:
+        return dict(panelAvailable=False, panelLatest=None,
+                    panelError=str(e) if isinstance(e, UpgradeError) else '检查面板更新失败：' + type(e).__name__)
+
+
+def install_bytes(path, data, mode):
+    path = Path(path)
+    missing = []
+    parent = path.parent
+    while not parent.exists():
+        missing.append(parent)
+        parent = parent.parent
+    for directory in reversed(missing):
+        directory.mkdir(mode=0o755)
+        plugin_mode(directory, 0o755)
+    if path.is_symlink():
+        raise UpgradeError('目标文件是符号链接，已停止升级：' + str(path))
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix='.dsbot-')
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(data)
+        plugin_mode(Path(name), mode)
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def repair_plugin_services():
+    """Install missing dependencies and regenerate service overrides for existing plugins."""
+    problems = []
+    if not PLUGINS_DIR.is_dir():
+        return problems
+    for tree in sorted(PLUGINS_DIR.iterdir()):
+        if not tree.is_dir() or tree.is_symlink() or not re.fullmatch(PLUGIN_ID, tree.name):
+            continue
+        if not (tree / 'manifest.json').is_file():
+            continue
+        plugin = tree.name
+        try:
+            override = plugin_override(plugin, tree)
+            dropin = SYSTEMD_DIR / f'dsbot-plugin@{plugin}.service.d'
+            conf = dropin / 'override.conf'
+            deps = plugin_deps_dir(plugin)
+            requirements = plugin_requirements(plugin, tree)
+            import hashlib
+            digest = hashlib.sha256(json.dumps(requirements).encode()).hexdigest()
+            marker = deps / '.dsbot-requirements'
+            ready = not requirements or (marker.is_file() and marker.read_text().strip() == digest)
+            if ready and conf.is_file() and conf.read_bytes() == override:
+                continue
+            with tempfile.TemporaryDirectory(dir=PLUGINS_DIR) as tmp:
+                prepared = None if ready else prepare_plugin_deps(plugin, tree, tmp)
+                swap = DependencySwap(plugin, prepared, tmp)
+                old = conf.read_bytes() if conf.is_file() else None
+                try:
+                    if prepared is not None:
+                        swap.apply()
+                    dropin.mkdir(exist_ok=True)
+                    dropin.chmod(0o755)
+                    write_override(conf, override)
+                except Exception:
+                    if prepared is not None:
+                        swap.rollback()
+                    if old is not None:
+                        write_override(conf, old)
+                    raise
+        except Exception as e:
+            upgrade_log(f'插件 {plugin} 修复失败：{type(e).__name__}: {e}')
+            problems.append(str(e) if isinstance(e, UpgradeError) else f'插件 {plugin} 的运行配置更新失败')
+    return problems
+
+
+def panel_health_url():
+    port, bind = '8080', '127.0.0.1'
+    try:
+        for line in PANEL_ENV.read_text().splitlines():
+            if line.startswith('DSBOT_PORT='):
+                port = line.split('=', 1)[1].strip()
+            elif line.startswith('DSBOT_BIND='):
+                bind = line.split('=', 1)[1].strip()
+    except OSError:
+        pass
+    if bind in ('0.0.0.0', ''):
+        bind = '127.0.0.1'
+    elif bind == '::':
+        bind = '[::1]'
+    elif ':' in bind:
+        bind = '[' + bind + ']'
+    return f'http://{bind}:{port}/api/health'
+
+
+def restart_panel_later(backup=None):
+    unit_name = 'dsbot-panel-upgrade-restart-' + str(os.getpid())
+    args = [sys.executable, '-I', str(HELPER_PATH)]
+    if backup is not None:
+        # Keep the watchdog outside the panel service cgroup, which is killed on restart.
+        watchdog = Path(backup) / 'watchdog.py'
+        args = [sys.executable, '-I', str(watchdog)]
+    else:
+        args = ['/bin/sh', '-c', 'sleep 5; systemctl restart dsbot-panel.service']
+    try:
+        command('systemd-run', '--quiet', '--collect', '--unit=' + unit_name, *args, timeout=20)
+        return True
+    except Exception as e:
+        upgrade_log(f'无法安排面板重启：{type(e).__name__}: {e}')
+        return False
+
+
+WATCHDOG = r"""#!/usr/bin/python3
+import json, os, shutil, subprocess, sys, time, urllib.request
+from pathlib import Path
+backup = Path(__file__).resolve().parent
+state = json.loads((backup / 'state.json').read_text())
+def log(msg):
+    try:
+        with open('/var/log/dsbot-panel-upgrade.log', 'a', encoding='utf8') as f:
+            f.write(time.strftime('%Y-%m-%d %H:%M:%S ') + msg + '\n')
+    except OSError:
+        pass
+def restart():
+    subprocess.run(['systemctl', 'daemon-reload'], check=False)
+    subprocess.run(['systemctl', 'reset-failed', 'dsbot-panel.service'], check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(['systemctl', 'restart', 'dsbot-panel.service'], check=False)
+def healthy():
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for _ in range(30):
+        try:
+            with opener.open(state['health'], timeout=2) as r:
+                if r.status == 200:
+                    return True
+        except Exception:
+            pass
+        time.sleep(1)
+    return False
+time.sleep(5)
+restart()
+if healthy():
+    log('面板升级后已重启，健康检查通过')
+    sys.exit(0)
+log('面板升级后健康检查失败，正在回滚')
+for item in state['files']:
+    target = Path(item['path'])
+    try:
+        if item['saved'] is None:
+            if target.exists():
+                target.unlink()
+        else:
+            shutil.copy2(backup / item['saved'], target)
+    except Exception as e:
+        log('回滚文件失败：' + str(target) + '：' + str(e))
+restart()
+log('回滚后面板健康检查' + ('通过' if healthy() else '失败'))
+sys.exit(1)
+"""
+
+
+def upgrade_panel():
+    def report(step, status='running', detail=''):
+        emit(dict(step=step, status=status, detail=detail))
+
+    backup = None
+    saved = []
+    stage_name = '下载面板'
+    try:
+        with tempfile.TemporaryDirectory(prefix='dsbot-panel-upgrade-', dir=PANEL_DIR.parent) as tmp:
+            report('下载面板', detail='正在下载新版面板，失败时会自动切换镜像……')
+            src, url = download_panel(tmp)
+            report('下载面板', 'success', '已从 ' + (urlsplit(url).hostname or '') + ' 下载')
+            stage_name = '校验面板'
+            report(stage_name, detail='正在检查新版面板文件……')
+            if not Path(NODE).is_file():
+                raise UpgradeError('找不到 Node.js：' + NODE + '。请重新运行一键安装命令')
+            for p in sorted((src / 'server').rglob('*.js')):
+                command(NODE, '--check', p, timeout=20)
+            compile((src / 'helper/dsbot-panel-helper').read_bytes(), 'dsbot-panel-helper', 'exec')
+            visudo = shutil.which('visudo') or '/usr/sbin/visudo'
+            command(visudo, '-cf', src / 'sudoers/dsbot-panel', timeout=20)
+
+            files = changed_panel_files(panel_file_map(src))
+            stage_name = '备份面板'
+            report(stage_name)
+            backup_root = Path('/var/backups/dsbot-panel')
+            backup_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            backup = Path(tempfile.mkdtemp(prefix='panel-', dir=backup_root))
+            for i, p in enumerate(files):
+                name = None
+                if p.exists():
+                    name = str(i)
+                    shutil.copy2(p, backup / name)
+                saved.append(dict(path=str(p), saved=name))
+            (backup / 'state.json').write_text(json.dumps(dict(files=saved, health=panel_health_url())))
+            (backup / 'watchdog.py').write_text(WATCHDOG)
+
+            stage_name = '切换面板版本'
+            report(stage_name, detail=f'正在更新 {len(files)} 个文件，插件和账号数据会保留')
+            for p, (data, mode) in files.items():
+                install_bytes(p, data, mode)
+            command('systemctl', 'daemon-reload')
+
+        stage_name = '检查插件依赖'
+        report(stage_name, detail='正在检查已安装插件的 Python 依赖……')
+        problems = repair_plugin_services()
+        command('systemctl', 'daemon-reload')
+
+        stage_name = '重启面板'
+        if not restart_panel_later(backup):
+            raise UpgradeError('无法安排面板重启，请检查 systemd')
+        # Clean old backups, retaining the current one.
+        for old in backup.parent.glob('panel-*'):
+            if old != backup and old.is_dir():
+                shutil.rmtree(old, ignore_errors=True)
+        detail = '面板升级完成，面板将在几秒后自动重启，请稍后刷新页面。'
+        if problems:
+            detail += ' 部分插件的依赖未安装成功：' + '；'.join(problems)
+        report('完成', 'success', detail)
+        return 0
+    except Exception as e:
+        upgrade_log(f'{stage_name}失败：{type(e).__name__}: {e}')
+        restored = ''
+        if backup is not None:
+            try:
+                for item in saved:
+                    p = Path(item['path'])
+                    if item['saved'] is None:
+                        if p.exists() or p.is_symlink():
+                            p.unlink()
+                    else:
+                        shutil.copy2(backup / item['saved'], p)
+                command('systemctl', 'daemon-reload')
+                restored = '，已恢复原来的面板'
+            except Exception as rollback_error:
+                upgrade_log(f'回滚失败：{rollback_error}')
+                restored = '，恢复原面板失败，备份位置：' + str(backup)
+        reason = str(e) if isinstance(e, UpgradeError) else describe_failure(e)
+        report('升级面板', 'failed', f'{stage_name}失败：{reason}{restored}')
+        return 1
 
 
 def main(args):
@@ -511,6 +1596,43 @@ def main(args):
                 return upgrade()
         emit(check())
         return 0
+    if op == 'plugin-logs' and len(rest) == 2:
+        plugin, limit = rest
+        require(re.fullmatch(PLUGIN_ID, plugin) and re.fullmatch(r'[0-9]{1,4}', limit))
+        require(1 <= int(limit) <= 1000)
+        output = command('/usr/bin/journalctl', '-u', f'dsbot-plugin@{plugin}.service',
+                         '-n', limit, '-o', 'json', '--no-pager', timeout=15)
+        entries = []
+        for line in output.splitlines():
+            try:
+                item = json.loads(line)
+            except ValueError:
+                continue
+            message = item.get('MESSAGE', '')
+            if isinstance(message, list):
+                try:
+                    message = bytes(message).decode('utf8', errors='replace')
+                except (ValueError, TypeError):
+                    message = ''
+            entries.append(dict(MESSAGE=str(message)[:4000], PRIORITY=item.get('PRIORITY', '6'),
+                                __REALTIME_TIMESTAMP=item.get('__REALTIME_TIMESTAMP', '0')))
+        emit(dict(entries=entries))
+        return 0
+    if op == 'panel-upgrade-check' and not rest:
+        emit(check_panel())
+        return 0
+    if op in ('panel-upgrade-run', 'plugin-deps-repair') and not rest:
+        with open(ROOT / '.upgrade.lock', 'a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise UpgradeError('另一个升级任务正在进行，请稍后再试')
+            if op == 'panel-upgrade-run':
+                return upgrade_panel()
+            problems = repair_plugin_services()
+            command('systemctl', 'daemon-reload')
+            emit(dict(ok=not problems, problems=problems))
+            return 1 if problems else 0
     if op == 'check-stub' and (not rest or len(rest) == 1 and re.fullmatch(QQ, rest[0])):
         v = versions()
         if v['qq']:
@@ -551,6 +1673,9 @@ def main(args):
 if __name__ == '__main__':
     try:
         sys.exit(main(sys.argv[1:]))
+    except UpgradeError as exc:
+        emit(dict(step='操作失败', status='failed', detail=str(exc), error='操作失败'))
+        sys.exit(1)
     except Exception:
         emit(dict(step='操作失败', status='failed', detail='参数、环境或校验异常', error='操作失败'))
         sys.exit(1)

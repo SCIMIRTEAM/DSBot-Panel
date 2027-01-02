@@ -22,6 +22,8 @@ DSBot-Panel 默认不安装任何插件，也不随面板分发插件源码。�
 - `https://github.com/owner/repo/tree/分支或标签`
 - `https://github.com/owner/repo/releases/tag/标签`
 
+也可以填写以 .git 结尾的地址或 owner/repo，或直接粘贴仓库文件页面的地址。地址有问题时，面板会说明具体原因。
+
 仓库根目录必须包含 `manifest.json`。安装后可在插件设置中选择允许使用该插件的 QQ 账号。
 
 ### 国内镜像加速
@@ -51,6 +53,22 @@ DSBot-Panel 默认不安装任何插件，也不随面板分发插件源码。�
 | `none` | 只使用 GitHub 直连 |
 
 填写其他镜像地址会被拒绝。升级面板时会保留此设置。
+
+## Python 插件依赖
+
+Python 插件在根目录的 `requirements.txt` 中列出依赖，例如：
+
+```text
+pydantic>=2,<3
+httpx[socks]
+Pillow
+```
+
+也可以在 `manifest.json` 中使用 `pythonDependencies` 数组声明，例如 `"pythonDependencies": ["pydantic>=2,<3"]`。两处都声明时会合并安装。只支持 PyPI 包名、可选功能和版本范围，不支持本地路径、下载地址或 pip 选项。
+
+安装或升级插件时，面板会以低权限用户运行 pip，把依赖安装到 `/opt/dsbot-panel/plugin-deps/插件ID`。优先使用 `/etc/pip.conf` 中配置的 pip 镜像，失败时依次尝试清华、阿里云和腾讯云镜像。没有预编译包的依赖需要编译工具。future-bot 的 pilk 仅用于 SILK 语音转换；面板会在需要时尝试安装编译环境。如果 pilk 仍无法安装，面板会安装其余依赖并显示提示，插件可以正常启动。卸载插件会同时删除它的依赖目录。
+
+如果所有镜像都安装失败，而服务器的系统 Python 已经安装了所需依赖，面板会继续使用系统中的依赖；否则安装失败，并保留原来已安装的插件版本。
 
 ## 插件市场
 

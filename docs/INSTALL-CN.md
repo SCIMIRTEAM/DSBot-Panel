@@ -94,3 +94,24 @@ sudo bash install-cn.sh --uninstall --purge   # 卸载并删除数据
 - 查看账号日志：journalctl -u napuketto@QQ号 -f
 
 面板默认监听所有网络地址。不要把未加密的 HTTP 面板直接开放到公网，远程访问请使用 SSH 隧道或 HTTPS 反向代理，见[配置、运维与安全](CONFIGURATION.md)。
+
+## 升级
+
+### 从旧版本升级
+
+旧版面板的「版本升级」只能更新 Napuketto 和 Linux QQ，不能更新面板本身。已经安装旧版本的服务器需要以 root 身份重新运行一次一键安装脚本：
+
+```bash
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/SCIMIRTEAM/DSBot-Panel/main/install-cn.sh -o /tmp/install-cn.sh && sudo bash /tmp/install-cn.sh -y --upgrade
+```
+
+升级会保留账号、配置和插件，并为已经安装的 Python 插件补装依赖、更新插件服务配置。
+
+### 在面板中升级
+
+更新到新版后，打开「版本升级」：
+
+- 「检查面板更新」会优先从 gh-proxy.com 和 ghproxy.net 下载面板，失败时再尝试 GitHub。也可以通过 `DSBOT_PLUGIN_GITHUB_MIRRORS` 指定下载顺序。
+- 面板升级前会备份程序文件，升级后自动重启。如果面板无法正常启动，会自动恢复旧版本。
+- QQ 和 Napuketto 组件仍使用「检查更新」。npm 会在国内镜像之间自动切换，Linux QQ 直接从腾讯 CDN 下载并校验。
+- 升级失败时，页面会显示失败步骤和原因。详细日志在 `/var/log/dsbot-panel-upgrade.log`。

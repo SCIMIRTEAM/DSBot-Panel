@@ -1,6 +1,6 @@
 import {
   accounts, accountLabel, listPlugins, getPlugin, patchPlugin, restartPlugin,
-  uninstallPlugin, getPluginLogs, queryPluginPage, listMarket, inspectPlugin,
+  uninstallPlugin, getPluginLogs, getPluginInstallProgress, queryPluginPage, listMarket, inspectPlugin,
   inspectPluginUpload, installPlugin,
 } from '../api.js'
 import { $, btn, icon, esc, toast, options } from '../ui.js'
@@ -314,7 +314,7 @@ export default async function plugins(view, params, live, { page, installed, ref
       btn('GitHub 地址', 'github', '', zip ? '' : 'soft')}</div>` +
       (zip ? `<button id="drop" class="preview">${icon('versions')}拖放 zip 到这里，或点击选择文件</button>
         <input type="file" hidden accept=".zip" id="file">`
-        : '<label>GitHub 仓库地址<input type="url" id="repo" placeholder="https://github.com/example/weather"></label>'),
+        : '<label>GitHub 仓库地址<input type="text" id="repo" placeholder="https://github.com/example/weather"></label>'),
       zip ? '' : btn('下一步', 'repo', '', 'primary'))
     if (!zip) return
     const file = $('#file')
@@ -352,13 +352,31 @@ export default async function plugins(view, params, live, { page, installed, ref
   }
   async function install(m, stageId) {
     const body = { stageId, accounts: selected(d), enable: d.querySelector('[name=enable]').checked }
-    show('正在安装', heading(m) + '<progress></progress>')
+    const python = m.runtime === 'python'
+    show('正在安装', heading(m) + '<progress></progress><p id="install-progress">' +
+      (python ? '正在安装插件和所需的 Python 依赖，首次安装可能需要几分钟……' : '正在安装插件……') + '</p>')
     const token = revision
+    let polling = false
+    const progressTimer = setInterval(async () => {
+      if (polling) return
+      polling = true
+      try {
+        const progress = await getPluginInstallProgress(stageId)
+        const target = document.getElementById('install-progress')
+        if (live() && token === revision && target && progress.steps?.length) {
+          target.textContent = progress.steps.map(x => x.detail || x.step).join('；')
+        }
+      } catch {} finally {
+        polling = false
+      }
+    }, 1000)
     try {
       await installPlugin(body)
     } catch (err) {
       if (live() && token === revision) show('安装失败', esc(err.message))
       return
+    } finally {
+      clearInterval(progressTimer)
     }
     if (!live()) return
     const entry = catalog.find(x => x.id === m.id)

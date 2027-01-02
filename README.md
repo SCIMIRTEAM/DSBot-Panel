@@ -140,6 +140,7 @@ bash -n install.sh
 bash -n install-cn.sh
 node --test tests/*.test.js
 python3 tests/helper_checks.py
+python3 tests/plugin_upgrade_checks.py
 ```
 
 测试使用临时目录和模拟接口，不需要真实 QQ 账号、服务器或密钥。

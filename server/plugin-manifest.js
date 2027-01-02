@@ -159,6 +159,10 @@ export function validateManifest(raw, panelVersion = version) {
     string(minPanelVersion, 'minPanelVersion', Infinity, semver)
     if (compareSemver(panelVersion, minPanelVersion) < 0) fail(400, '需要面板版本 ' + minPanelVersion)
   }
+  const pythonDependencies = raw.pythonDependencies
+  if (pythonDependencies !== undefined)
+    check(Array.isArray(pythonDependencies) && pythonDependencies.length <= 100 &&
+      pythonDependencies.every(x => typeof x === 'string' && x.trim() && x.length <= 200), 'pythonDependencies')
   const limits = cleanLimits(raw.limits)
   defaultConfig(configSchema)
   let sync
@@ -180,5 +184,6 @@ export function validateManifest(raw, panelVersion = version) {
   return structuredClone({ id, name, version: raw.version, author, description, runtime,
     entry, types, events, permissions, pages: normalized, configSchema, minPanelVersion,
     ...(limits !== undefined && { limits }),
+    ...(pythonDependencies !== undefined && { pythonDependencies }),
     ...(sync !== undefined && { syncPanelConfig: sync }) })
 }

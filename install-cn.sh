@@ -663,9 +663,9 @@ step_deps() {
     info "正在安装基础工具……"
     base_ok=1
     if [[ $FAMILY == debian ]]; then
-      pkg_install ca-certificates curl tar xz-utils sudo binutils gcc make patch python3 openssl util-linux libc6-dev || base_ok=0
+      pkg_install ca-certificates curl tar xz-utils sudo binutils gcc make patch python3 python3-pip openssl util-linux libc6-dev || base_ok=0
     else
-      rhel_base=(ca-certificates tar xz sudo binutils gcc make patch python3 openssl util-linux which glibc-devel)
+      rhel_base=(ca-certificates tar xz sudo binutils gcc make patch python3 python3-pip openssl util-linux which glibc-devel)
       command -v curl > /dev/null || rhel_base+=(curl)
       pkg_install "${rhel_base[@]}" || base_ok=0
     fi
@@ -1240,6 +1240,12 @@ copy_panel_files() {
     install -Dm0644 "$src/$file" "$APP/$file"
   done < <(cd "$src" && find sdk/js sdk/python -type f ! -path '*/__pycache__/*' -print0)
   rm -rf -- "$APP/bundled-plugins"
+  for dir in napuketto/patches napuketto/stub; do
+    [[ -d $src/$dir ]] || continue
+    while IFS= read -r -d '' file; do
+      install -Dm0644 "$src/$file" "$APP/$file" || return 1
+    done < <(cd "$src" && find "$dir" -type f ! -name '*.so' -print0)
+  done
   while IFS= read -r file; do
     if [[ -f $src/$file ]]; then install -Dm0644 "$src/$file" "$APP/$file"; fi
   done < <(cd "$src" && { echo package.json; find server -name '*.js'; echo public/index.html; find public/assets public/js public/css -type f 2>/dev/null; })
@@ -1300,6 +1306,28 @@ step_panel() {
       ok "已生成初始管理员密码，保存在 $PASSWORD_FILE"
     fi
     rm -f "$WORK_DIR/pw"
+  fi
+  if [[ -n $(find "$APP/plugins" -mindepth 2 -maxdepth 2 -name manifest.json -print -quit 2>/dev/null) ]]; then
+    info "正在检查已安装插件的 Python 依赖，首次安装可能需要几分钟……"
+    local deps_rc=0
+    /usr/local/libexec/dsbot-panel/helper plugin-deps-repair > "$WORK_DIR/plugin-deps.log" 2>&1 || deps_rc=1
+    cat "$WORK_DIR/plugin-deps.log" >> "$LOG_FILE"
+    python3 - "$WORK_DIR/plugin-deps.log" <<'PY'
+import json, sys
+for line in open(sys.argv[1], encoding='utf8', errors='replace'):
+    try:
+        item = json.loads(line)
+    except ValueError:
+        print('  ' + line.rstrip())
+        continue
+    if item.get('detail'):
+        print('  ' + str(item['detail']))
+    for problem in item.get('problems', []):
+        print('  [注意] ' + str(problem))
+PY
+    if (( deps_rc != 0 )); then
+      warn "部分插件的 Python 依赖未能安装，请查看日志 $LOG_FILE，处理后重新运行升级命令或重新安装对应插件。"
+    fi
   fi
   systemctl daemon-reload >> "$LOG_FILE" 2>&1
   systemctl enable dsbot-panel.service >> "$LOG_FILE" 2>&1 || warn "设置开机启动失败。"

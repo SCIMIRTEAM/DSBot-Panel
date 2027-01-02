@@ -73,6 +73,8 @@ export const inspectPluginUpload = (file) =>
     'Content-Type': 'application/zip',
     'X-Filename': encodeURIComponent(file.name),
   })
+export const getPluginInstallProgress = (stageId) =>
+  request('/plugins/install-progress/' + encodeURIComponent(stageId))
 export const installPlugin = (body) => request('/plugins/install', 'POST', body)
 export const getSettings = () => request('/settings')
 export const saveSettings = (body) => request('/settings', 'PUT', body)

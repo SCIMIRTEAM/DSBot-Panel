@@ -10,7 +10,7 @@ export async function run(args, input = '', onStep) {
     ...(process.env.DSBOT_HELPER_BIN
       ? [helper, args]
       : ['/usr/bin/sudo', ['-n', helper, ...args]]),
-    { timeout: onStep ? 1200000 : 120000, stdio: ['pipe', 'pipe', 'ignore'] },
+    { timeout: onStep || args[0] === 'plugin-install' ? 1200000 : 120000, stdio: ['pipe', 'pipe', 'ignore'] },
   )
   const done = new Promise((resolve) => {
     child.on('error', () => resolve(false))
@@ -28,7 +28,11 @@ export async function run(args, input = '', onStep) {
     child.kill()
     throw failure
   }
-  if (!(await done) || !result || result.error || result.status === 'failed')
+  if (!(await done) || !result || result.error || result.status === 'failed') {
+    const detail = result && typeof result.detail === 'string' && result.detail
+    const message = detail || (result && typeof result.message === 'string' && result.message)
+    if (message && (result.status === 'failed' || result.error)) failure.message = message
     throw failure
+  }
   return result
 }

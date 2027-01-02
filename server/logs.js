@@ -3,8 +3,10 @@ import { stripVTControlCharacters } from 'node:util'
 import { createInterface } from 'node:readline'
 import { journal, pluginIdPattern, qqPattern, fail } from './config.js'
 import { session } from './auth.js'
+import { run } from './helper-client.js'
 export function parseLog(r) {
-  const msg = stripVTControlCharacters(String(r.MESSAGE || ''))
+  const raw = Array.isArray(r.MESSAGE) ? Buffer.from(r.MESSAGE).toString('utf8') : String(r.MESSAGE || '')
+  const msg = stripVTControlCharacters(raw)
   if (!msg || /[█▄▀]/.test(msg)) return
   const level =
     msg.match(/\b(DEBUG|INFO|WARN|ERROR)(?:ING)?\b/i)?.[1].toUpperCase() ||
@@ -46,6 +48,16 @@ export async function tailPluginLogs(id, limit = 100) {
     try {
       const log = parseLog(JSON.parse(line))
       if (log) logs.push(pluginLog(log))
+    } catch {}
+  }
+  // Some systems restrict journal files to root despite journal group membership.
+  if (!logs.length && !process.env.DSBOT_JOURNALCTL) {
+    try {
+      const result = await run(['plugin-logs', id, String(limit)])
+      for (const entry of result.entries || []) {
+        const log = parseLog(entry)
+        if (log) logs.push(pluginLog(log))
+      }
     } catch {}
   }
   return logs

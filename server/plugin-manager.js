@@ -7,6 +7,7 @@ import { call, onEvent } from './napuketto-api.js'
 import { run } from './helper-client.js'
 import { validateConfig, validateManifest } from './plugin-manifest.js'
 import { createPluginIpc, RateLimiter } from './plugin-ipc.js'
+import { tailPluginLogs } from './logs.js'
 
 const plugins = new Map(Object.entries(read('plugins', {})))
 const ipc = createPluginIpc({ runDir: pluginRunDir, onCall: handleCall })
@@ -274,9 +275,32 @@ export async function uninstallPlugin(id) {
   fs.rmSync(tokenFile(id), { force: true })
   persist(id, null)
 }
+async function pluginFailure(id, error) {
+  if (error.status) return error
+  let detail = error?.message || String(error)
+  const connected = ipc.isConnected(id)
+  if (!connected || /未连接|连接断开/.test(detail)) {
+    try {
+      const logs = await tailPluginLogs(id, 60)
+      const start = logs.map(l => /Traceback \(most recent call last\)/.test(l.msg)).lastIndexOf(true)
+      const relevant = start >= 0 ? logs.slice(start) : logs
+      const errors = relevant.map(l => l.msg).filter(m =>
+        /(?:ModuleNotFoundError|ImportError|[A-Za-z]+Error|Exception|Traceback|失败|错误)/.test(m))
+      const last = [...errors].reverse().find(m => !/Traceback|apport|getpwuid|\/var\/crash/.test(m))
+      if (last) detail += '。插件日志：' + last
+    } catch {}
+    if (!connected) detail += '。插件可能未启动或启动时崩溃，请在插件管理中查看日志'
+  }
+  return Object.assign(new Error('插件 ' + id + ' 页面请求失败：' + detail.slice(0, 1200)), { status: 502 })
+}
 export async function queryPluginPage(id, action, params) {
   requirePermission(enabled(id), 'panel.page')
-  const result = await ipc.request(id, 'page.query', { action, params })
+  let result
+  try {
+    result = await ipc.request(id, 'page.query', { action, params })
+  } catch (e) {
+    throw await pluginFailure(id, e)
+  }
   // Mirror declared plugin-page settings into the panel's plugin configuration.
   const current = getPlugin(id)
   const sync = current.manifest.syncPanelConfig

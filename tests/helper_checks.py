@@ -62,6 +62,9 @@ with tempfile.TemporaryDirectory() as tmp:
             # A missing lockfile forces a failure after activation starts.
             (p / 'package-lock.json').unlink()
     m['command'] = stage
+    m.update(PANEL_DIR=root / 'panel', UPGRADE_LOG=root / 'upgrade.log')
+    m['apply_upgrade_image_patch'] = lambda root: None
+    m['verify_qq_libraries'] = lambda version: None
     assert m['upgrade']() == 1
     assert m['current']() == old and loader.exists()
     assert (root / 'package.json').read_text() == '{}'
@@ -94,7 +97,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (plugins / 'sample/main').stat().st_mode & 0o777 == 0o644
         assert ('AF_INET' in conf.read_text()) == (runtime == 'js')
         for setting in ('ExecStart=/usr/bin/python3 -s -B ',
-                        'Environment=PYTHONPATH=/opt/dsbot-panel/sdk/python',
+                        'Environment=PYTHONPATH=' + str(plugins.parent / 'plugin-deps' / 'sample') + ':/opt/dsbot-panel/sdk/python',
                         'Environment=PYTHONUNBUFFERED=1'):
             assert (setting in conf.read_text()) == (runtime == 'python')
     m['plugin_command']('plugin-uninstall', ['sample'])

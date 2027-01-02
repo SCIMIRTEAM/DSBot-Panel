@@ -80,7 +80,10 @@ export const server = createServer(async (req, res) => {
   } catch (e) {
     if (res.headersSent) return res.end()
     res.statusCode = e.status || 500
-    res.end(JSON.stringify({ error: e.status ? e.message : '服务内部错误' }))
+    if (!e.status) console.error('请求处理失败', req.method, req.url, e)
+    const message = e.status ? e.message :
+      '服务内部错误：' + String(e.name && e.name !== 'Error' ? e.name + ': ' : '') + String(e.message || e).slice(0, 800)
+    res.end(JSON.stringify({ error: message }))
   }
 })
 if (
