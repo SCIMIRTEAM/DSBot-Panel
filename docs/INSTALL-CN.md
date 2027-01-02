@@ -5,7 +5,13 @@ install-cn.sh 是 DSBot-Panel 的中文安装脚本。它用中文一步步引�
 ## 一键安装
 
 ```bash
-( curl -fsSL -o /tmp/dsbot-install-cn.sh https://gh-proxy.com/https://raw.githubusercontent.com/SCIMIRTEAM/DSBot-Panel/main/install-cn.sh || curl -fsSL -o /tmp/dsbot-install-cn.sh https://ghproxy.net/https://raw.githubusercontent.com/SCIMIRTEAM/DSBot-Panel/main/install-cn.sh || curl -fsSL -o /tmp/dsbot-install-cn.sh https://cdn.jsdelivr.net/gh/SCIMIRTEAM/DSBot-Panel@main/install-cn.sh ) && sudo bash /tmp/dsbot-install-cn.sh
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/SCIMIRTEAM/DSBot-Panel/main/install-cn.sh | sudo bash
+```
+
+如果上面的地址下载失败，可以换用备用地址：
+
+```bash
+curl -fsSL https://cdn.jsdelivr.net/gh/SCIMIRTEAM/DSBot-Panel@main/install-cn.sh | sudo bash
 ```
 
 命令会依次尝试 gh-proxy.com、ghproxy.net 和 jsDelivr 下载脚本，然后以交互方式运行。请不要用管道把脚本直接交给 bash，否则无法读取你的选择。

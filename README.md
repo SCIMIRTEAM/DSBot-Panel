@@ -27,7 +27,13 @@
 **中文一键安装（推荐，国内镜像）：** 在服务器上以 root 或 sudo 运行下面这一条命令。脚本会用中文一步步引导你选择，并默认装好面板运行所需的全部底层：Node.js 24、Napuketto、开源 stub、入站图片补丁和最新 Linux QQ，同时配置好 systemd 服务。安装完成后打开面板，添加 QQ 号并扫码登录即可。不会安装任何插件。
 
 ```bash
-( curl -fsSL -o /tmp/dsbot-install-cn.sh https://gh-proxy.com/https://raw.githubusercontent.com/SCIMIRTEAM/DSBot-Panel/main/install-cn.sh || curl -fsSL -o /tmp/dsbot-install-cn.sh https://ghproxy.net/https://raw.githubusercontent.com/SCIMIRTEAM/DSBot-Panel/main/install-cn.sh || curl -fsSL -o /tmp/dsbot-install-cn.sh https://cdn.jsdelivr.net/gh/SCIMIRTEAM/DSBot-Panel@main/install-cn.sh ) && sudo bash /tmp/dsbot-install-cn.sh
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/SCIMIRTEAM/DSBot-Panel/main/install-cn.sh | sudo bash
+```
+
+如果上面的地址下载失败，可以换用备用地址：
+
+```bash
+curl -fsSL https://cdn.jsdelivr.net/gh/SCIMIRTEAM/DSBot-Panel@main/install-cn.sh | sudo bash
 ```
 
 支持 Ubuntu 20.04 至 24.04、Debian 11 至 12，以及 Rocky Linux、AlmaLinux、CentOS Stream 9 等 RHEL 系系统，x86-64 和 arm64。选项、升级和卸载方法见[中文一键安装说明](docs/INSTALL-CN.md)。
