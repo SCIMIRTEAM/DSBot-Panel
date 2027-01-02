@@ -24,6 +24,16 @@
 
 ## 快速开始
 
+**中文一键安装（推荐，国内镜像）：** 在服务器上以 root 或 sudo 运行下面这一条命令。脚本会用中文一步步引导你选择，并默认装好面板运行所需的全部底层：Node.js 24、Napuketto、开源 stub、入站图片补丁和最新 Linux QQ，同时配置好 systemd 服务。安装完成后打开面板，添加 QQ 号并扫码登录即可。不会安装任何插件。
+
+```bash
+( curl -fsSL -o /tmp/dsbot-install-cn.sh https://gh-proxy.com/https://raw.githubusercontent.com/SCIMIRTEAM/DSBot-Panel/main/install-cn.sh || curl -fsSL -o /tmp/dsbot-install-cn.sh https://ghproxy.net/https://raw.githubusercontent.com/SCIMIRTEAM/DSBot-Panel/main/install-cn.sh || curl -fsSL -o /tmp/dsbot-install-cn.sh https://cdn.jsdelivr.net/gh/SCIMIRTEAM/DSBot-Panel@main/install-cn.sh ) && sudo bash /tmp/dsbot-install-cn.sh
+```
+
+支持 Ubuntu 20.04 至 24.04、Debian 11 至 12，以及 Rocky Linux、AlmaLinux、CentOS Stream 9 等 RHEL 系系统，x86-64 和 arm64。选项、升级和卸载方法见[中文一键安装说明](docs/INSTALL-CN.md)。
+
+**手动安装：** 如果你已经自行装好底层，也可以按下面的步骤只安装面板。
+
 **准备环境：** Ubuntu 24.04（x86-64），安装 Node.js 24 到 `/opt/node24`、Python 3.12 或更高版本，并预先装好 [Napuketto](https://github.com/NapukettoDev/Napuketto) 和 Linux QQ。完整路径要求见下方「准备工作的详细要求」。
 
 1. **下载并编译 stub**（面板要求的 QQ 辅助组件）：
@@ -106,6 +116,7 @@ QQ 通过 Napuketto 接入，面板负责把消息转给各个独立运行的插
 
 | 文档 | 内容 |
 | --- | --- |
+| [中文一键安装](docs/INSTALL-CN.md) | 国内镜像一键安装、升级、卸载和选项说明 |
 | [配置、运维与安全](docs/CONFIGURATION.md) | 环境变量、HTTPS、使用步骤和安全注意事项 |
 | [环境变量示例](.env.example) | 面板环境变量模板 |
 | [插件系统与接口](docs/PLUGINS-DESIGN.md) | 插件清单、权限、事件和 RPC 接口 |
@@ -120,6 +131,7 @@ QQ 通过 Napuketto 接入，面板负责把消息转给各个独立运行的插
 find public server tests -name '*.js' -exec node --check {} \;
 python3 -m py_compile helper/dsbot-panel-helper
 bash -n install.sh
+bash -n install-cn.sh
 node --test tests/*.test.js
 python3 tests/helper_checks.py
 ```
