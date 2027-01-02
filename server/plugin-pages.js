@@ -31,7 +31,7 @@ export function servePluginPage(res, pathname) {
     'Content-Type': 'text/html; charset=utf-8',
     'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; script-src " +
       hashes(html, 'script') + '; style-src ' + hashes(html, 'style') +
-      "; img-src data:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'",
+      "; img-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'",
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
     'Cache-Control': 'no-store',
