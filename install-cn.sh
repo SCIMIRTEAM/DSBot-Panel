@@ -10,6 +10,7 @@ REPO="SCIMIRTEAM/DSBot-Panel"
 APP=/opt/dsbot-panel
 DATA=/var/lib/dsbot-panel
 NODE_DIR=/opt/node24
+export PATH="$NODE_DIR/bin:$PATH"
 NAPU=/opt/napuketto
 NAPU_DATA=/var/lib/napuketto
 SHARED=/var/lib/dsbot-shared
@@ -530,8 +531,8 @@ pkg_install_any() {
 PIP_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple
 choose_pip_mirror() {
   local t a default=1
-  t=$(speed_of https://pypi.tuna.tsinghua.edu.cn/simple/)
-  a=$(speed_of https://mirrors.aliyun.com/pypi/simple/)
+  t=$(speed_of https://pypi.tuna.tsinghua.edu.cn/simple/pip/)
+  a=$(speed_of https://mirrors.aliyun.com/pypi/simple/pip/)
   if [[ -n $OPT_PIP_MIRROR ]]; then
     if [[ $OPT_PIP_MIRROR == aliyun ]]; then PIP_INDEX=https://mirrors.aliyun.com/pypi/simple/; fi
   elif ((INTERACTIVE)); then
@@ -1121,7 +1122,7 @@ step_napuketto() {
       break
     fi
     err "安装 Napuketto 失败。"
-    hint "请检查能否访问 registry.npmmirror.com 。"
+    hint "请查看日志 $LOG_FILE 末尾的 npm 报错，或检查能否访问 registry.npmmirror.com 。"
     retry_prompt "安装 Napuketto" && continue
     die "Napuketto 安装失败。" "检查网络后重新运行脚本。"
   done
